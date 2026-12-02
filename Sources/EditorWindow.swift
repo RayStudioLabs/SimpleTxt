@@ -153,6 +153,14 @@ private final class DraggableWindow: NSWindow {
     }
 }
 
+private final class TabScrollView: NSScrollView {
+    // The tab row needs its full height even when AppKit prefers legacy scroll bars.
+    override var scrollerStyle: NSScroller.Style {
+        get { super.scrollerStyle }
+        set { super.scrollerStyle = .overlay }
+    }
+}
+
 final class EditorWindow: NSWindowController, NSWindowDelegate {
     static let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
     private static let controlsWidth: CGFloat = 104
@@ -162,7 +170,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
     let session: WindowSession
     weak var appController: SimpleTxt?
     private let surface = EditorSurface()
-    private let tabScroll = NSScrollView()
+    private let tabScroll = TabScrollView()
     private let tabList = NSView()
     private let tabBar = NSView()
     private let barDivider = NSView()
@@ -224,9 +232,11 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
 
         tabScroll.documentView = tabList
         tabScroll.drawsBackground = false
+        tabScroll.automaticallyAdjustsContentInsets = false
         tabScroll.hasHorizontalScroller = true
         tabScroll.scrollerStyle = .overlay
         tabScroll.autohidesScrollers = true
+        tabScroll.verticalScrollElasticity = .none
 
         tabBar.wantsLayer = true
         barDivider.wantsLayer = true

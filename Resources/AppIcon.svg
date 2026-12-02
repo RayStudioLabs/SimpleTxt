@@ -1,6 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="SimpleTxt">
-  <g fill="#2A78E4">
-    <path d="M 233 405 C 203 421 172 399 174 365 C 177 313 243 261 321 243 C 410 223 486 240 577 248 C 682 258 768 250 835 207 C 844 201 851 207 844 217 C 790 291 695 331 586 328 C 473 325 391 282 310 293 C 262 300 229 326 230 350 C 231 361 249 360 253 375 C 257 388 246 399 233 405 Z"/>
-    <path d="M 609 303 C 539 347 528 463 498 557 C 455 691 386 786 278 805 C 202 818 147 785 148 735 C 149 705 171 685 198 689 C 224 692 238 716 230 738 C 227 748 220 753 223 761 C 228 775 272 770 303 753 C 369 717 399 647 417 564 C 439 465 470 354 532 307 C 556 289 583 288 609 303 Z"/>
-  </g>
+  <defs>
+    <filter id="shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="12" stdDeviation="13" flood-color="#102544" flood-opacity="0.15"/>
+    </filter>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="0" y1="12.8" x2="0" y2="131.3">
+      <stop offset="0" stop-color="#011E80"/>
+      <stop offset="0.52" stop-color="#4F9CFF"/>
+      <stop offset="1" stop-color="#ACE6FF"/>
+    </linearGradient>
+  </defs>
+  <rect x="94" y="94" width="836" height="836" rx="187" fill="#FFFFFF" filter="url(#shadow)"/>
+  <rect x="94" y="94" width="836" height="836" rx="187" fill="none" stroke="#E7EBF1" stroke-width="2"/>
+  <path fill="url(#ink)" transform="translate(214.073840 176.862447) scale(4.776371308)"
+        d="M 14.4 12.8 H 110.5 L 112.2 40 H 109.1
+           C 106.9 26.1 101.9 20.15 90.6 20.15 H 70.15 V 111.05
+           C 70.15 125.85 71.1 128.45 87.2 128.55 V 131.3 H 37.1 V 128.55
+           C 53.2 128.45 54.15 125.85 54.15 111.05 V 20.15 H 34.1
+           C 22.8 20.15 17.85 26.1 15.65 40 H 12.55 Z"/>
 </svg>
