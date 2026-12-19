@@ -1,17 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="SimpleTxt">
   <defs>
     <filter id="shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="12" stdDeviation="13" flood-color="#102544" flood-opacity="0.15"/>
+      <feDropShadow dx="0" dy="12" stdDeviation="13" flood-color="#101010" flood-opacity="0.15"/>
     </filter>
-    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="0" y1="12.8" x2="0" y2="131.3">
-      <stop offset="0" stop-color="#011E80"/>
-      <stop offset="0.52" stop-color="#4F9CFF"/>
-      <stop offset="1" stop-color="#ACE6FF"/>
-    </linearGradient>
   </defs>
   <rect x="94" y="94" width="836" height="836" rx="187" fill="#FFFFFF" filter="url(#shadow)"/>
-  <rect x="94" y="94" width="836" height="836" rx="187" fill="none" stroke="#E7EBF1" stroke-width="2"/>
-  <path fill="url(#ink)" transform="translate(214.073840 176.862447) scale(4.776371308)"
+  <rect x="94" y="94" width="836" height="836" rx="187" fill="none" stroke="#E7E7E7" stroke-width="2"/>
+  <path fill="#000000" stroke="#000000" stroke-width="1.8"
+        transform="translate(269.869198 241.312236) scale(3.881856540)"
         d="M 14.4 12.8 H 110.5 L 112.2 40 H 109.1
            C 106.9 26.1 101.9 20.15 90.6 20.15 H 70.15 V 111.05
            C 70.15 125.85 71.1 128.45 87.2 128.55 V 131.3 H 37.1 V 128.55

@@ -171,6 +171,19 @@ private final class TabScrollView: NSScrollView {
     }
 }
 
+// AppKit screen coordinates increase upward. Flip each axis independently.
+private func tabTipFrame(at pointer: NSPoint, size: NSSize, in area: NSRect) -> NSRect {
+    let width = min(size.width, area.width)
+    let height = min(size.height, area.height)
+    let right = pointer.x + 12
+    let below = pointer.y - 18 - height
+    let x = right + width <= area.maxX ? right : pointer.x - 12 - width
+    let y = below >= area.minY ? below : pointer.y + 12
+    return NSRect(x: min(max(x, area.minX), area.maxX - width),
+                  y: min(max(y, area.minY), area.maxY - height),
+                  width: width, height: height)
+}
+
 final class EditorWindow: NSWindowController, NSWindowDelegate {
     static let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
     private static let controlsWidth: CGFloat = 104
@@ -193,6 +206,18 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
     private weak var hoveredTab: DocumentTab?
     private var tipTimer: Timer?
     private let tabTip = NSTextField(wrappingLabelWithString: "")
+    private var tipArea: NSRect?
+    private lazy var tipPanel: NSPanel = {
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: true)
+        panel.ignoresMouseEvents = true
+        panel.isExcludedFromWindowsMenu = true
+        panel.collectionBehavior = [.transient, .fullScreenAuxiliary]
+        panel.level = .popUpMenu
+        panel.hasShadow = true
+        panel.contentView = tabTip
+        return panel
+    }()
     private var pane: EditorPane?
     private var displayedID: UUID?
 
@@ -258,13 +283,11 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
             view.translatesAutoresizingMaskIntoConstraints = false
             surface.addSubview(view)
         }
-        tabTip.isHidden = true
         tabTip.isSelectable = false
         tabTip.font = .systemFont(ofSize: 12)
         tabTip.lineBreakMode = .byCharWrapping
         tabTip.drawsBackground = true
         tabTip.isBordered = true
-        surface.addSubview(tabTip)
         for view in [barDivider, windowHandle, tabScroll, plus, rightWindowHandle] {
             view.translatesAutoresizingMaskIntoConstraints = false
             tabBar.addSubview(view)
@@ -402,13 +425,19 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
     fileprivate func hideTabTip() {
         tipTimer?.invalidate()
         tipTimer = nil
+        if tipArea != nil {
+            tipPanel.orderOut(nil)
+            tipArea = nil
+        }
         hoveredTab = nil
-        tabTip.isHidden = true
     }
 
     fileprivate func trackTabTip(at point: NSPoint) {
         let tab = tabControl(at: point) as? DocumentTab
-        guard tab !== hoveredTab else { return }
+        if tab === hoveredTab {
+            if tab != nil, tipArea != nil { positionTabTip(at: point) }
+            return
+        }
         hideTabTip()
         guard let tab, tab.tipText != nil else { return }
         hoveredTab = tab
@@ -418,20 +447,38 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
     }
 
     private func showTabTip() {
+        tipTimer = nil
         guard let window, window.isKeyWindow, window.attachedSheet == nil,
-              let tab = hoveredTab, tabControl(at: window.mouseLocationOutsideOfEventStream) === tab,
-              let text = tab.tipText, let cell = tabTip.cell else { hideTabTip(); return }
+              let tab = hoveredTab, let text = tab.tipText else { hideTabTip(); return }
+        let point = window.mouseLocationOutsideOfEventStream
+        guard tabControl(at: point) === tab else { hideTabTip(); return }
         tabTip.stringValue = text
         tabTip.backgroundColor = palette.chrome
         tabTip.textColor = palette.foreground
-        let limit = surface.bounds.width - 16
+        tipPanel.appearance = window.appearance
+        positionTabTip(at: point)
+    }
+
+    private func positionTabTip(at point: NSPoint) {
+        guard let window, let cell = tabTip.cell else { return }
+        let pointer = window.convertPoint(toScreen: point)
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? window.screen else {
+            hideTabTip()
+            return
+        }
+        let area = screen.visibleFrame.insetBy(dx: 6, dy: 6)
+        if tipArea == area {
+            let frame = tabTipFrame(at: pointer, size: tipPanel.frame.size, in: area)
+            tipPanel.setFrameOrigin(frame.origin)
+            return
+        }
+        tipArea = area
+        // Wrap long names so that even near the middle one side can fit the tip.
+        let limit = min(480, floor(area.width / 2) - 12)
         let size = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: limit - 8, height: .greatestFiniteMagnitude))
-        let width = min(limit, ceil(size.width) + 8)
-        let height = ceil(size.height) + 4
-        let left = tab.convert(tab.visibleRect, to: surface).minX
-        let x = max(8, min(left, surface.bounds.maxX - width - 8))
-        tabTip.frame = NSRect(x: x, y: tabBar.frame.minY - height - 3, width: width, height: height)
-        tabTip.isHidden = false
+        let padded = NSSize(width: min(limit, ceil(size.width) + 8), height: ceil(size.height) + 4)
+        tipPanel.setFrame(tabTipFrame(at: pointer, size: padded, in: area), display: true)
+        if !tipPanel.isVisible { tipPanel.orderFront(nil) }
     }
 
     private func canDragWindow(at pointInWindow: NSPoint) -> Bool {
@@ -459,12 +506,12 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
 
     func windowDidResignKey(_ notification: Notification) { hideTabTip() }
     func windowDidBecomeKey(_ notification: Notification) { appController?.didFocus(self) }
-    func windowDidMove(_ notification: Notification) { appController?.updateFrame(self) }
+    func windowDidMove(_ notification: Notification) { hideTabTip(); appController?.updateFrame(self) }
     func windowDidResize(_ notification: Notification) {
         layoutTabs()
         appController?.updateFrame(self)
     }
-    func windowWillClose(_ notification: Notification) { appController?.didClose(self) }
+    func windowWillClose(_ notification: Notification) { hideTabTip(); appController?.didClose(self) }
 }
 
 private final class EditorSurface: NSView {

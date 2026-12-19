@@ -15,6 +15,10 @@ stage="$work/stage"
 mkdir "$stage"
 codesign --verify --strict "$app"
 /usr/bin/ditto "$app" "$stage/SimpleTxt.app"
+# Only the copy staged for installation uses the release identifier.
+cp Info.plist "$stage/SimpleTxt.app/Contents/Info.plist"
+codesign --force --sign - "$stage/SimpleTxt.app"
+codesign --verify --deep --strict "$stage/SimpleTxt.app"
 ln -s /Applications "$stage/Applications"
 
 cat > "$stage/Read Me.txt" <<EOF
