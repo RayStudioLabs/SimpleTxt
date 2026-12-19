@@ -72,6 +72,16 @@ private final class DraggableWindow: NSWindow {
     private var didDrag = false
 
     override func sendEvent(_ event: NSEvent) {
+        // The transparent title bar can intercept the tab's native tooltip.
+        if let editor = windowController as? EditorWindow {
+            switch event.type {
+            case .mouseMoved:
+                editor.trackTabTip(at: event.locationInWindow)
+            case .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown:
+                editor.hideTabTip()
+            default: break
+            }
+        }
         let isContextClick = event.type == .rightMouseDown ||
             (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
         if isContextClick, attachedSheet == nil, let control = tabControlAt?(event.locationInWindow),
@@ -180,6 +190,9 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
     private(set) var palette: EditorPalette
     private let editor = NSView()
     private var tabs: [DocumentTab] = []
+    private weak var hoveredTab: DocumentTab?
+    private var tipTimer: Timer?
+    private let tabTip = NSTextField(wrappingLabelWithString: "")
     private var pane: EditorPane?
     private var displayedID: UUID?
 
@@ -196,6 +209,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
         window.isMovable = false
+        window.acceptsMouseMovedEvents = true
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
@@ -244,6 +258,13 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
             view.translatesAutoresizingMaskIntoConstraints = false
             surface.addSubview(view)
         }
+        tabTip.isHidden = true
+        tabTip.isSelectable = false
+        tabTip.font = .systemFont(ofSize: 12)
+        tabTip.lineBreakMode = .byCharWrapping
+        tabTip.drawsBackground = true
+        tabTip.isBordered = true
+        surface.addSubview(tabTip)
         for view in [barDivider, windowHandle, tabScroll, plus, rightWindowHandle] {
             view.translatesAutoresizingMaskIntoConstraints = false
             tabBar.addSubview(view)
@@ -339,6 +360,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
     }
 
     func refreshTabs() {
+        hideTabTip()
         let selectedID = session.selection?.id
         for (index, tab) in tabs.enumerated() {
             tab.refresh(selected: tab.document.id == selectedID, index: index, palette: palette,
@@ -347,6 +369,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
     }
 
     private func layoutTabs() {
+        hideTabTip()
         surface.layoutSubtreeIfNeeded()
         let area = tabScroll.contentView.bounds.size
         let width = max(108, area.width / CGFloat(max(1, tabs.count)))
@@ -376,6 +399,41 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
         return (hit is DocumentTab || hit is NSButton) ? hit : nil
     }
 
+    fileprivate func hideTabTip() {
+        tipTimer?.invalidate()
+        tipTimer = nil
+        hoveredTab = nil
+        tabTip.isHidden = true
+    }
+
+    fileprivate func trackTabTip(at point: NSPoint) {
+        let tab = tabControl(at: point) as? DocumentTab
+        guard tab !== hoveredTab else { return }
+        hideTabTip()
+        guard let tab, tab.tipText != nil else { return }
+        hoveredTab = tab
+        tipTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
+            self?.showTabTip()
+        }
+    }
+
+    private func showTabTip() {
+        guard let window, window.isKeyWindow, window.attachedSheet == nil,
+              let tab = hoveredTab, tabControl(at: window.mouseLocationOutsideOfEventStream) === tab,
+              let text = tab.tipText, let cell = tabTip.cell else { hideTabTip(); return }
+        tabTip.stringValue = text
+        tabTip.backgroundColor = palette.chrome
+        tabTip.textColor = palette.foreground
+        let limit = surface.bounds.width - 16
+        let size = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: limit - 8, height: .greatestFiniteMagnitude))
+        let width = min(limit, ceil(size.width) + 8)
+        let height = ceil(size.height) + 4
+        let left = tab.convert(tab.visibleRect, to: surface).minX
+        let x = max(8, min(left, surface.bounds.maxX - width - 8))
+        tabTip.frame = NSRect(x: x, y: tabBar.frame.minY - height - 3, width: width, height: height)
+        tabTip.isHidden = false
+    }
+
     private func canDragWindow(at pointInWindow: NSPoint) -> Bool {
         let point = tabBar.convert(pointInWindow, from: nil)
         return tabBar.bounds.contains(point) &&
@@ -399,6 +457,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
 
     func highlightDrop(_ active: Bool) { tabBar.layer?.borderWidth = active ? 2 : 0 }
 
+    func windowDidResignKey(_ notification: Notification) { hideTabTip() }
     func windowDidBecomeKey(_ notification: Notification) { appController?.didFocus(self) }
     func windowDidMove(_ notification: Notification) { appController?.updateFrame(self) }
     func windowDidResize(_ notification: Notification) {
@@ -414,9 +473,12 @@ private final class EditorSurface: NSView {
         super.init(frame: frame)
         wantsLayer = true
         registerForDraggedTypes([tabType])
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow], owner: self))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func mouseExited(with event: NSEvent) { controller?.hideTabTip() }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
 
@@ -450,6 +512,7 @@ private final class DocumentTab: NSView, NSDraggingSource {
     let document: TextDocument
     private weak var controller: EditorWindow?
     private let label = NSTextField(labelWithString: "")
+    private var saveIssue: String?
     private let shortcut = NSTextField(labelWithString: "")
     private let closeButton = NSButton()
     private var selected = false
@@ -514,11 +577,17 @@ private final class DocumentTab: NSView, NSDraggingSource {
             ? palette.accent.blended(withFraction: 0.5, of: palette.foreground) ?? palette.foreground
             : palette.secondaryText
         closeButton.contentTintColor = normalColor
-        toolTip = saveIssue ?? document.fileURL?.path ?? name
+        self.saveIssue = saveIssue
         setAccessibilityLabel(name)
         setAccessibilityHelp(saveIssue)
         setAccessibilitySelected(selected)
         needsDisplay = true
+    }
+
+    var tipText: String? {
+        guard label.intrinsicContentSize.width > label.bounds.width else { return saveIssue }
+        let name = label.stringValue
+        return saveIssue.map { name + "\n" + $0 } ?? name
     }
 
     override func draw(_ dirtyRect: NSRect) {
