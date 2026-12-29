@@ -33,6 +33,9 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var workspace = WorkspaceState()
     private let store: WorkspaceStore
     private var windows: [UUID: EditorWindow] = [:]
+#if SIMPLETXT_TESTS
+    var onTestWindowCreated: ((EditorWindow) -> Void)?
+#endif
     private var panes: [UUID: EditorPane] = [:]
     private var accessErrors: [UUID: SaveIssue] = [:]
     private var workspaceError: SaveIssue?
@@ -165,6 +168,9 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             ?? defaultFrame()
         let controller = EditorWindow(session: session, frame: frame, appController: self)
         windows[session.id] = controller
+#if SIMPLETXT_TESTS
+        onTestWindowCreated?(controller)
+#endif
         session.frame = NSStringFromRect(frame)
         controller.window?.makeKeyAndOrderFront(nil)
     }
@@ -216,7 +222,12 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func newTabCommand() {
         launching?.finish()
         restoreWindows()
-        if let activeWindow { newTab(in: activeWindow) } else { newWindow() }
+        guard let controller = activeWindow else {
+            addWindow(with: workspace.newDocument())
+            return
+        }
+        newTab(in: controller)
+        if let window = controller.window, window.isMiniaturized { window.deminiaturize(nil) }
     }
 
     func newTab(in controller: EditorWindow) {
@@ -906,8 +917,9 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         add(app, "quitApp", #selector(NSApplication.terminate(_:)), "q", target: NSApp)
 
         let file = makeMenu("file")
-        add(file, "newWindow", #selector(newWindow), "n", target: self)
+        add(file, "newFile", #selector(newTabCommand), "n", target: self)
         add(file, "newTab", #selector(newTabCommand), "t", target: self)
+        add(file, "newWindow", #selector(newWindow), "n", modifiers: [.command, .shift], target: self)
         add(file, "open", #selector(openPanel(_:)), "o", target: self)
         let recent = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         recent.submenu = recentMenu

@@ -21,6 +21,7 @@
 "language" = "Idioma";
 "minimize" = "Minimizar";
 "moveToNewWindow" = "Mover pestaña a una nueva ventana";
+"newFile" = "Nuevo archivo";
 "newTab" = "Nueva pestaña";
 "newWindow" = "Nueva ventana";
 "nextTab" = "Pestaña siguiente";

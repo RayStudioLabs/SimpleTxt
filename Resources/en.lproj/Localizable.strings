@@ -21,6 +21,7 @@
 "language" = "Language";
 "minimize" = "Minimize";
 "moveToNewWindow" = "Move Tab to New Window";
+"newFile" = "New File";
 "newTab" = "New Tab";
 "newWindow" = "New Window";
 "nextTab" = "Next Tab";

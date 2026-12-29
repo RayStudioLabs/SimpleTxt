@@ -177,5 +177,79 @@ enum SessionTests {
         try afterConflict.loadDraft(in: WorkspaceStore(file: workspace))
         try verify(afterConflict, "a" + full)
         print("Save an inactive restored tab and preserve conflict draft passed")
+        try newFileCommands(in: root, preferences: preferences)
+    }
+
+    private static func newFileCommands(in root: URL, preferences: UserDefaults) throws {
+        let store = WorkspaceStore(file: root.appendingPathComponent("Tabs.json"))
+        let editor = SimpleTxt(store: store, preferences: preferences)
+        // Record every creation, including a window that might be merged and closed before returning.
+        var created: [EditorWindow] = []
+        editor.onTestWindowCreated = { created.append($0) }
+        editor.installMenus()
+        editor.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        let items = NSApp.mainMenu!.items.compactMap(\.submenu).flatMap(\.items)
+        func command(_ key: String, modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+            let matches = items.filter { $0.keyEquivalent == key && $0.keyEquivalentModifierMask == modifiers }
+            precondition(matches.count == 1)
+            return matches[0]
+        }
+        func send(_ item: NSMenuItem) {
+            precondition(NSApp.sendAction(item.action!, to: item.target, from: item))
+        }
+        let newFile = command("n")
+        let newTab = command("t")
+        let newWindow = command("n", modifiers: [.command, .shift])
+        let languageItems = items.compactMap(\.submenu).flatMap(\.items)
+        for language in InterfaceLanguage.allCases {
+            send(languageItems.first { $0.representedObject as? String == language.rawValue }!)
+            precondition(newFile.title == language.text("newFile") && newTab.title == language.text("newTab"))
+            precondition(newWindow.title == language.text("newWindow"))
+        }
+
+        let first = created[0]
+        let window = first.window!
+        let original = first.session.selection!
+        let pane = editor.pane(for: original)
+        pane.textView.insertText("保留原稿", replacementRange: NSRange(location: NSNotFound, length: 0))
+        send(newFile)
+        let blank = first.session.selection!
+        precondition(blank !== original && blank.fileURL == nil && blank.snapshot?.length == 0)
+        precondition(editor.pane(for: blank).textView.window === window)
+        send(newTab)
+        let plus = window.contentView!.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
+            .first { $0.action == NSSelectorFromString("addTab") }!
+        precondition(NSApp.sendAction(plus.action!, to: plus.target, from: plus))
+        precondition(created.count == 1 && first.session.tabs.count == 4)
+        precondition(first.session.selection === first.session.tabs.last && first.session.tabs.first === original)
+        precondition(pane.textView.string == "保留原稿")
+
+        send(newWindow)
+        precondition(created.count == 2 && created[1].session.tabs.count == 1)
+        let second = created[1]
+        // Offscreen windows never become key, so replay their focus callbacks.
+        editor.didFocus(second)
+        send(newFile)
+        precondition(first.session.tabs.count == 4 && second.session.tabs.count == 2)
+        editor.didFocus(first)
+        send(newFile)
+        precondition(created.count == 2 && first.session.tabs.count == 5 && second.session.tabs.count == 2)
+
+        editor.didClose(second)
+        editor.didClose(first)
+        precondition(editor.activeWindow == nil)
+        send(newFile)
+        let restored = editor.activeWindow!
+        precondition(created.count == 3 && restored.session.tabs.count == 6)
+        precondition(restored.session.tabs.first === original && restored.session.selection === restored.session.tabs.last)
+        for tab in restored.session.tabs.reversed() { editor.closeTab(tab, in: restored) }
+        precondition(editor.activeWindow == nil)
+        send(newFile)
+        precondition(created.count == 4 && editor.activeWindow?.session.tabs.count == 1)
+        precondition(editor.applicationShouldTerminate(NSApp) == .terminateNow)
+        let saved = try store.load().closedTabs.first { $0.id == original.id }!
+        try saved.loadDraft(in: store)
+        try WorkspaceTests.compare(saved, "保留原稿")
+        print("New File, New Tab and + created no transient windows. Separate window, focus and reopen passed.")
     }
 }

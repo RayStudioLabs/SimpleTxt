@@ -21,6 +21,7 @@
 "language" = "语言";
 "minimize" = "最小化";
 "moveToNewWindow" = "移到新窗口";
+"newFile" = "新建文件";
 "newTab" = "新建标签页";
 "newWindow" = "新建窗口";
 "nextTab" = "下一个标签页";

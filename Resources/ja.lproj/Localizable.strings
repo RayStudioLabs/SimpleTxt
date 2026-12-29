@@ -21,6 +21,7 @@
 "language" = "言語";
 "minimize" = "しまう";
 "moveToNewWindow" = "タブを新規ウインドウに移動";
+"newFile" = "新規ファイル";
 "newTab" = "新規タブ";
 "newWindow" = "新規ウインドウ";
 "nextTab" = "次のタブ";
