@@ -2,67 +2,12 @@ import AppKit
 
 private let tabType = NSPasteboard.PasteboardType("local.simpletxt.editor.tab")
 
-final class EditorPane: NSObject, NSTextViewDelegate {
-    let scrollView = NSScrollView()
-    let textView = NSTextView(frame: .zero)
-    private let documentUndoManager = UndoManager()
-    private let onChange: (String) -> Void
-
-    init(text: String, onChange: @escaping (String) -> Void) {
-        self.onChange = onChange
-        super.init()
-
-        scrollView.hasVerticalScroller = true
-        scrollView.documentView = textView
-        textView.autoresizingMask = [.width]
-        textView.minSize = .zero
-        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        textView.textContainer?.widthTracksTextView = true
-        textView.textContainerInset = NSSize(width: 20, height: 16)
-        textView.isRichText = false
-        textView.usesFontPanel = false
-        textView.importsGraphics = false
-        textView.usesFindBar = true
-        textView.allowsUndo = true
-        textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticDashSubstitutionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
-        textView.isAutomaticSpellingCorrectionEnabled = false
-        textView.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
-        textView.string = text
-        textView.delegate = self
-    }
-
-    func applyLanguage(_ language: InterfaceLanguage) {
-        textView.setAccessibilityLabel(language.text("documentBody"))
-    }
-
-    func apply(_ palette: EditorPalette) {
-        scrollView.backgroundColor = palette.background
-        textView.backgroundColor = palette.background
-        textView.textColor = palette.foreground
-        textView.insertionPointColor = palette.cursor
-        var attributes = textView.selectedTextAttributes
-        attributes[.backgroundColor] = palette.selection
-        attributes[.foregroundColor] = palette.selectedText
-        textView.selectedTextAttributes = attributes
-    }
-
-    func textDidChange(_ notification: Notification) { onChange(textView.string) }
-    func undoManager(for view: NSTextView) -> UndoManager? { documentUndoManager }
-
-    func textView(_ textView: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
-        let changeOrientation = #selector(NSTextView.changeLayoutOrientation(_:))
-        for item in menu.items where item.submenu?.items.contains(where: { $0.action == changeOrientation }) == true {
-            menu.removeItem(item)
-        }
-        return menu
-    }
-}
-
 private final class DraggableWindow: NSWindow {
+#if SIMPLETXT_TESTS
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+        contentView?.layoutSubtreeIfNeeded()
+    }
+#endif
     var onTitleDrag: ((NSPoint?, Bool) -> Void)?
     var canDragAt: ((NSPoint) -> Bool)?
     var tabControlAt: ((NSPoint) -> NSView?)?

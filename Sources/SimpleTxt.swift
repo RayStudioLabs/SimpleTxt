@@ -26,8 +26,8 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private static let languagePreferenceKey = "interfaceLanguage"
     private static let recentFilesPreference = "recentFiles"
     private static let recentFilesLimit = 50
-    private(set) var theme = UserDefaults.standard.string(forKey: SimpleTxt.themePreference)
-        .flatMap(EditorTheme.init(rawValue:)) ?? .solarizedLight
+    private let preferences: UserDefaults
+    private(set) var theme: EditorTheme
     private(set) var language: InterfaceLanguage
     private var languagePreference: String
     private var workspace = WorkspaceState()
@@ -38,6 +38,11 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var workspaceError: SaveIssue?
     private var canWriteWorkspace = true
     private var autosave: Timer?
+    private var editingSince: Date?
+    private var saving: BackgroundJob<WorkspaceWrite>?
+    private var savingAs: BackgroundJob<Result<Void, Error>>?
+    private var restoring: [UUID: BackgroundJob<Result<Error?, Error>>] = [:]
+    private var opening: [UUID: BackgroundJob<Result<TextDocument, Error>>] = [:]
     private var launched = false
     private var terminating = false
     private var pendingOpens: [URL] = []
@@ -46,9 +51,11 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private weak var mergeTarget: EditorWindow?
 
-    init(store: WorkspaceStore = WorkspaceStore()) {
+    init(store: WorkspaceStore = WorkspaceStore(), preferences: UserDefaults = .standard) {
         self.store = store
-        let preference = UserDefaults.standard.string(forKey: Self.languagePreferenceKey) ?? InterfaceLanguage.system
+        self.preferences = preferences
+        theme = preferences.string(forKey: Self.themePreference).flatMap(EditorTheme.init(rawValue:)) ?? .solarizedLight
+        let preference = preferences.string(forKey: Self.languagePreferenceKey) ?? InterfaceLanguage.system
         languagePreference = InterfaceLanguage(rawValue: preference)?.rawValue ?? InterfaceLanguage.system
         language = InterfaceLanguage.resolve(preference)
         super.init()
@@ -73,13 +80,15 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         launched = true
         open(pendingOpens)
         pendingOpens.removeAll()
-        if windows.isEmpty { newWindow() }
+        if windows.isEmpty && opening.isEmpty { newWindow() }
         scheduleAutosave()
+#if !SIMPLETXT_TESTS
         if #available(macOS 14, *) {
             NSApp.activate()
         } else {
             NSApp.activate(ignoringOtherApps: true)
         }
+#endif
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -113,7 +122,7 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return .terminateNow
     }
 
-    private var activeWindow: EditorWindow? {
+    var activeWindow: EditorWindow? {
         if let window = NSApp.keyWindow?.windowController as? EditorWindow,
            windows[window.session.id] != nil {
             return window
@@ -121,16 +130,11 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return workspace.activeWindowID.flatMap { windows[$0] } ?? windows.values.first
     }
 
-    private var allDocuments: [TextDocument] {
-        workspace.windows.flatMap(\.tabs) + workspace.closedTabs
-    }
-
     private func restoreWindows() {
         guard windows.isEmpty else { return }
         let activeWindowID = workspace.activeWindowID
         workspace.windows.removeAll { $0.tabs.isEmpty }
         for session in workspace.windows {
-            session.tabs.forEach(refreshFile)
             createWindow(for: session)
         }
         if let activeWindowID { windows[activeWindowID]?.window?.makeKeyAndOrderFront(nil) }
@@ -214,15 +218,51 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func pane(for document: TextDocument) -> EditorPane {
         if let pane = panes[document.id] { return pane }
-        let pane = EditorPane(text: document.text) { [weak self, weak document] text in
-            guard let self, let document else { return }
-            document.edit(text)
-            self.scheduleAutosave()
-        }
+        let pane = EditorPane(document: document, onChange: { [weak self] in
+            self?.scheduleAutosave(editing: document)
+        }, onError: { [weak self] error in
+            guard let self else { return }
+            self.alert(self.language.text("documentBody"), detail: self.language.describe(error),
+                       in: self.sourceOfTab(document.id)?.window)
+        })
         pane.apply(theme.palette)
         pane.applyLanguage(language)
         panes[document.id] = pane
+        if document.snapshot == nil { restore(document, in: pane) }
         return pane
+    }
+
+    private func restore(_ document: TextDocument, in pane: EditorPane) {
+        let copy = TextDocument(copying: document)
+        restoring[document.id] = BackgroundJob(on: DocumentQueues.reads, run: { [store] in
+            Result { try copy.restore(in: store) }
+        }) { [weak self, weak pane] result in
+            guard let self, let pane else { return }
+            self.restoring[document.id] = nil
+            switch result {
+            case .success(let warning):
+                // A concurrent retry may already have persisted this draft.
+                document.acceptRestore(copy)
+                if !document.needsFileSave {
+                    self.accessErrors[document.id] = warning.map { .wrapped("readFileFailed", $0) }
+                }
+                pane.showDocument()
+                self.scheduleAutosave()
+            case .failure(let error):
+                self.accessErrors[document.id] = .error(error)
+                pane.stopLoading()
+                self.alert(self.language.text("openFileFailed", document.displayName(in: self.language)),
+                           detail: self.language.describe(error), in: self.sourceOfTab(document.id)?.window)
+            }
+            self.sourceOfTab(document.id)?.refreshTabs()
+        }
+    }
+
+    private func discardPane(for document: TextDocument) {
+        if savingAs != nil { savingAs?.finish() }
+        panes.removeValue(forKey: document.id)?.finishPendingEdits()
+        restoring.removeValue(forKey: document.id)
+        document.unload()
     }
 
     func didFocus(_ controller: EditorWindow) {
@@ -240,12 +280,12 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard let window = controller.window, window.attachedSheet == nil else { return }
         controller.session.remove(document)
         workspace.closedTabs.append(document)
-        panes.removeValue(forKey: document.id)
+        discardPane(for: document)
         if controller.session.tabs.isEmpty {
             window.close()
         } else {
             controller.reload()
-            _ = flushAutosave()
+            runAutosave()
         }
     }
 
@@ -262,8 +302,8 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             if workspace.activeWindowID == session.id { workspace.activeWindowID = nil }
         }
         controller.removeEditor()
-        for tab in session.tabs { panes.removeValue(forKey: tab.id) }
-        _ = flushAutosave()
+        for tab in session.tabs { discardPane(for: tab) }
+        runAutosave()
     }
 
     @objc private func closeCurrentTab() {
@@ -276,7 +316,6 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func reopenClosedTab() {
         guard let document = workspace.closedTabs.popLast() else { return }
         restoreWindows()
-        refreshFile(document)
         if let activeWindow { addTab(document, to: activeWindow) } else { addWindow(with: document) }
     }
 
@@ -380,15 +419,6 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         window.makeKeyAndOrderFront(nil)
     }
 
-    private func refreshFile(_ document: TextDocument) {
-        do {
-            try document.reload()
-            accessErrors.removeValue(forKey: document.id)
-        } catch {
-            accessErrors[document.id] = .wrapped("readFileFailed", error)
-        }
-    }
-
     private func window(forTab tabID: UUID?) -> EditorWindow? {
         if let tabID { return sourceOfTab(tabID) }
         return activeWindow
@@ -414,41 +444,64 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func open(_ urls: [URL], after tabID: UUID? = nil) {
         guard !urls.isEmpty else { return }
+        savingAs?.finish()
         restoreWindows()
-        var anchorID = tabID
-        for url in urls {
-            do {
-                if let session = workspace.windows.first(where: { $0.tabs.contains { $0.refersTo(url) } }),
-                   let document = session.tabs.first(where: { $0.refersTo(url) }),
-                   let controller = windows[session.id] {
-                    select(document, in: controller)
-                    controller.window?.makeKeyAndOrderFront(nil)
-                    recordRecentFile(url)
-                    continue
-                }
-                let document: TextDocument
-                if let index = workspace.closedTabs.lastIndex(where: { $0.refersTo(url) }) {
-                    document = workspace.closedTabs.remove(at: index)
-                    refreshFile(document)
-                } else {
-                    document = try TextDocument(fileURL: url)
-                }
-                if let controller = window(forTab: anchorID) ?? activeWindow {
-                    addTab(document, to: controller, after: anchorID)
-                    controller.window?.makeKeyAndOrderFront(nil)
-                } else {
-                    addWindow(with: document)
-                }
-                if anchorID != nil { anchorID = document.id }
+        openNext(urls[...], in: window(forTab: tabID)?.session.id, after: tabID)
+    }
+
+    // Open a selection in order, and recheck identity after each background
+    // read in case another window opened or saved the same file meanwhile.
+    private func openNext(_ urls: ArraySlice<URL>, in windowID: UUID?, after tabID: UUID?) {
+        guard let url = urls.first, !terminating else { return }
+        let id = UUID()
+        func finish(_ result: Result<TextDocument, Error>?) {
+            opening[id] = nil
+            var anchor = tabID
+            if let session = workspace.windows.first(where: { $0.tabs.contains { $0.refersTo(url) } }),
+               let existing = session.tabs.first(where: { $0.refersTo(url) }),
+               let controller = windows[session.id] {
+                select(existing, in: controller)
+                controller.window?.makeKeyAndOrderFront(nil)
                 recordRecentFile(url)
-            } catch {
-                alert(language.text("openFileFailed", url.lastPathComponent), detail: language.describe(error))
+            } else {
+                do {
+                    let document: TextDocument
+                    if let index = workspace.closedTabs.lastIndex(where: { $0.refersTo(url) }) {
+                        document = workspace.closedTabs.remove(at: index)
+                    } else if let result {
+                        document = try result.get()
+                    } else { return }
+                    if let controller = tabID.flatMap(sourceOfTab) ?? windowID.flatMap({ windows[$0] }) ?? activeWindow {
+                        addTab(document, to: controller, after: anchor)
+                        controller.window?.makeKeyAndOrderFront(nil)
+                    } else {
+                        addWindow(with: document)
+                    }
+                    if anchor != nil { anchor = document.id }
+                    recordRecentFile(url)
+                } catch {
+                    alert(language.text("openFileFailed", url.lastPathComponent), detail: language.describe(error))
+                }
             }
+            if urls.count > 1 {
+                openNext(urls.dropFirst(), in: windowID ?? activeWindow?.session.id, after: anchor)
+            } else if windows.isEmpty && opening.isEmpty {
+                newWindow()
+            }
+        }
+        if workspace.documents.contains(where: { $0.refersTo(url) }) {
+            finish(nil)
+        } else {
+            opening[id] = BackgroundJob(on: DocumentQueues.reads, run: {
+                Result { try TextDocument(fileURL: url) }
+            }, completion: { result in
+                if !self.terminating { finish(result) }
+            })
         }
     }
 
     private var recentFilePaths: [String] {
-        UserDefaults.standard.stringArray(forKey: Self.recentFilesPreference) ?? []
+        preferences.stringArray(forKey: Self.recentFilesPreference) ?? []
     }
 
     private func recordRecentFile(_ url: URL) {
@@ -459,7 +512,7 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func updateRecentFiles(_ paths: [String]) {
-        UserDefaults.standard.set(Array(paths.prefix(Self.recentFilesLimit)), forKey: Self.recentFilesPreference)
+        preferences.set(Array(paths.prefix(Self.recentFilesLimit)), forKey: Self.recentFilesPreference)
         populateRecentMenu(recentMenu)
     }
 
@@ -545,34 +598,73 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             panel.directoryURL = document.fileURL?.deletingLastPathComponent()
             panel.beginSheetModal(for: window) { [weak self] response in
                 guard let self, response == .OK, let url = panel.url else { return }
-                do {
-                    let openTabs = self.workspace.windows.flatMap(\.tabs)
-                    let unsavedClosedTabs = self.workspace.closedTabs.filter(\.needsFileSave)
-                    if (openTabs + unsavedClosedTabs).contains(where: { $0.id != document.id && $0.refersTo(url) }) {
-                        throw DocumentError.alreadyOpen
-                    }
-                    try document.save(to: url)
-                    self.recordRecentFile(url)
-                    self.workspace.closedTabs.removeAll { !$0.needsFileSave && $0.refersTo(url) }
-                    self.accessErrors.removeValue(forKey: document.id)
-                    self.sourceOfTab(document.id)?.reload()
-                    _ = self.flushAutosave()
-                } catch {
-                    self.alert(self.language.text("saveFileFailed", document.displayName(in: self.language)),
-                               detail: self.language.describe(error), in: window)
-                }
+                self.saveAs(document, to: url, in: window)
             }
         } else {
-            _ = flushAutosave()
-            if let error = accessErrors[document.id] ?? workspaceError {
-                alert(language.text("saveProblem"), detail: error.text(in: language), in: window)
-            } else if let url = document.fileURL {
-                recordRecentFile(url)
+            prepareForSave(document)
+            startAutosave { [weak self, weak window] in
+                guard let self else { return }
+                if let issue = self.accessErrors[document.id] ?? self.workspaceError {
+                    self.alert(self.language.text("saveProblem"), detail: issue.text(in: self.language), in: window)
+                } else if let url = document.fileURL {
+                    self.recordRecentFile(url)
+                }
             }
         }
     }
 
-    private func scheduleAutosave() {
+    func saveAs(_ document: TextDocument, to url: URL, in window: NSWindow?) {
+        prepareForSave(document)
+        let openTabs = workspace.windows.flatMap(\.tabs)
+        let unsavedClosedTabs = workspace.closedTabs.filter(\.needsFileSave)
+        if (openTabs + unsavedClosedTabs).contains(where: { $0.id != document.id && $0.refersTo(url) }) {
+            alert(language.text("saveFileFailed", document.displayName(in: language)),
+                  detail: language.describe(DocumentError.alreadyOpen), in: window)
+            return
+        }
+        guard document.snapshot != nil else { return }
+        let copy = TextDocument(copying: document)
+        savingAs = BackgroundJob(on: DocumentQueues.saves, run: {
+            Result { try copy.save(to: url) }
+        }) { [weak self, weak window] result in
+            guard let self else { return }
+            self.savingAs = nil
+            switch result {
+            case .success:
+                document.acceptSaveAs(copy)
+                self.recordRecentFile(url)
+                self.workspace.closedTabs.removeAll {
+                    $0.id != document.id && !$0.needsFileSave && $0.refersTo(url)
+                }
+                self.accessErrors.removeValue(forKey: document.id)
+                self.sourceOfTab(document.id)?.reload()
+                self.runAutosave()
+            case .failure(let error):
+                self.alert(self.language.text("saveFileFailed", document.displayName(in: self.language)),
+                           detail: self.language.describe(error), in: window)
+            }
+        }
+    }
+
+    private func prepareForSave(_ document: TextDocument) {
+        savingAs?.finish()
+        saving?.finish()
+        // A context-menu save can target a restored tab not yet displayed.
+        if document.snapshot == nil { _ = pane(for: document) }
+        restoring[document.id]?.finish()
+        panes[document.id]?.finishPendingEdits()
+    }
+
+    private func scheduleAutosave(editing document: TextDocument? = nil) {
+        // Coalesce bursts on large files, but still checkpoint sustained typing.
+        if let value = document?.snapshot, TextViewport.needsPaging(value) {
+            let now = Date()
+            if editingSince == nil { editingSince = now }
+            if let editingSince, now.timeIntervalSince(editingSince) < 5 {
+                autosave?.invalidate()
+                autosave = nil
+            }
+        }
         guard autosave == nil, !terminating else { return }
         let timer = Timer(timeInterval: 0.55, target: self, selector: #selector(runAutosave),
                           userInfo: nil, repeats: false)
@@ -580,48 +672,63 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    @objc private func runAutosave() { _ = flushAutosave() }
-
-    @discardableResult
-    private func flushAutosave() -> Bool {
+    @objc private func runAutosave() {
         autosave?.invalidate()
         autosave = nil
+        if saving != nil || savingAs != nil {
+            scheduleAutosave()
+        } else {
+            startAutosave()
+        }
+    }
+
+    private func startAutosave(completion: (() -> Void)? = nil) {
+        autosave?.invalidate()
+        autosave = nil
+        editingSince = nil
+        let state = workspace.checkpoint()
+        saving = BackgroundJob(on: DocumentQueues.saves, run: { [store, canWriteWorkspace] in
+            WorkspaceWrite(state, store: store, canWriteWorkspace: canWriteWorkspace)
+        }) { [weak self] write in
+            guard let self else { return }
+            self.saving = nil
+            self.apply(write)
+            completion?()
+        }
+    }
+
+    private func apply(_ write: WorkspaceWrite) {
         let previousWorkspaceError = workspaceError?.text(in: language)
         let previousAccessErrors = accessErrors.mapValues { $0.text(in: language) }
-        var saved = false
         if canWriteWorkspace {
-            do {
-                try store.save(workspace)
-                workspaceError = nil
-                saved = true
-            } catch {
-                workspaceError = .wrapped("draftAutosaveFailed", error)
+            workspaceError = write.workspaceError.map {
+                .wrapped(write.saved ? "workspaceUpdateFailed" : "draftAutosaveFailed", $0)
             }
         }
-
-        var fileChanged = false
-        for document in allDocuments where document.needsFileSave {
-            do {
-                try document.writeToCurrentFile()
-                accessErrors.removeValue(forKey: document.id)
-                fileChanged = true
-            } catch {
-                accessErrors[document.id] = .error(error)
-            }
-        }
-
-        if saved && fileChanged {
-            do {
-                try store.save(workspace)
-            } catch {
-                workspaceError = .wrapped("workspaceUpdateFailed", error)
-            }
+        var current: [UUID: TextDocument] = [:]
+        for document in workspace.documents { current[document.id] = document }
+        for saved in write.documents {
+            guard let document = current[saved.id] else { continue }
+            let written = write.written.contains(saved.id)
+            document.acceptCheckpoint(saved, wroteFile: written)
+            if written { accessErrors[saved.id] = nil }
+            if let error = write.fileErrors[saved.id] { accessErrors[saved.id] = .error(error) }
+            if write.saved && panes[saved.id] == nil { document.unload() }
         }
         if previousWorkspaceError != workspaceError?.text(in: language)
             || previousAccessErrors != accessErrors.mapValues({ $0.text(in: language) }) {
             windows.values.forEach { $0.refreshTabs() }
         }
-        return saved
+    }
+
+    @discardableResult
+    private func flushAutosave() -> Bool {
+        panes.values.forEach { $0.finishPendingEdits() }
+        savingAs?.finish()
+        saving?.finish()
+        startAutosave()
+        saving?.finish()
+        return workspaceError == nil
     }
 
     func saveIssue(for document: TextDocument) -> String? {
@@ -656,7 +763,7 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard let id = item.representedObject as? String, let next = EditorTheme(rawValue: id),
               next != theme else { return }
         theme = next
-        UserDefaults.standard.set(next.rawValue, forKey: Self.themePreference)
+        preferences.set(next.rawValue, forKey: Self.themePreference)
         NSApp.appearance = next.appearance
         let palette = next.palette
         panes.values.forEach { $0.apply(palette) }
@@ -666,7 +773,7 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func selectLanguage(_ item: NSMenuItem) {
         guard let preference = item.representedObject as? String else { return }
         languagePreference = preference
-        UserDefaults.standard.set(preference, forKey: Self.languagePreferenceKey)
+        preferences.set(preference, forKey: Self.languagePreferenceKey)
 
         let next = InterfaceLanguage.resolve(preference)
         guard next != language else { return }
@@ -804,6 +911,7 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 }
 
+#if !SIMPLETXT_TESTS
 @main
 enum SimpleTxtMain {
     @MainActor static func main() {
@@ -820,3 +928,4 @@ enum SimpleTxtMain {
         application.run()
     }
 }
+#endif

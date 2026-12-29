@@ -1,0 +1,124 @@
+import AppKit
+
+@main
+@MainActor
+enum ViewportTests {
+    static func main() throws {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        setbuf(stdout, nil)
+        let document = TextDocument(untitledNumber: 1)
+        let pane = EditorPane(document: document, onChange: {}, onError: { fatalError("\($0)") })
+        let viewport = pane.viewport
+        let view = pane.textView
+        let clip = pane.scrollView.contentView
+        let window = NSWindow(contentRect: NSRect(x: -8000, y: 0, width: 820, height: 560),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = pane.scrollView
+        window.makeFirstResponder(view)
+        let unspecified = NSRange(location: NSNotFound, length: 0)
+        let menu = NSMenuItem(title: "Undo", action: NSSelectorFromString("undo:"), keyEquivalent: "z")
+
+        func show(_ string: String) throws {
+            document.edit(try TextSnapshot(string as NSString))
+            pane.showDocument()
+            window.contentView?.layoutSubtreeIfNeeded()
+            precondition(document.snapshot!.length == string.utf16.count)
+        }
+
+        func atCenter() -> Int {
+            let point = NSPoint(x: 27, y: clip.bounds.midY - view.frame.minY)
+            return viewport.globalOffset(at: point)
+        }
+
+        func scroll(_ y: CGFloat) {
+            clip.scroll(to: NSPoint(x: 0, y: y))
+            pane.scrollView.reflectScrolledClipView(clip)
+        }
+
+        func traverse(_ increment: CGFloat, steps: Int) throws {
+            var visits = 0
+            for step in 0..<steps {
+                try autoreleasepool {
+                    let before = atCenter()
+                    let range = viewport.range
+                    scroll(clip.bounds.minY + increment)
+                    let after = atCenter()
+                    if range != viewport.range { visits += 1 }
+                    let offset = after - before
+                    if offset.signum() != Int(increment).signum() || abs(offset) > 1800 {
+                        fatalError("Scroll \(step) jumped \(before) -> \(after), \(range) => \(viewport.range)")
+                    }
+                    precondition(view.visibleRect.height >= clip.bounds.height - 2)
+                    if range != viewport.range {
+                        let expected = try viewport.snapshot.read(viewport.range)
+                        precondition(expected.utf8.elementsEqual(view.string.utf8))
+                    }
+                }
+            }
+            print("Scroll", increment, steps, "steps", visits, "page transitions", atCenter())
+        }
+
+        try show("a\nb\nc")
+        precondition(!viewport.isPaged)
+        view.setSelectedRange(NSRange(location: 2, length: 1))
+        view.insertText("中", replacementRange: unspecified)
+        precondition(view.string == "a\n中\nc" && viewport.selection == NSRange(3..<3))
+        precondition(view.validateUserInterfaceItem(menu))
+        precondition(NSApp.sendAction(menu.action!, to: view, from: menu))
+        precondition(view.string == "a\nb\nc")
+        print("Native small editor undo validated")
+        let numbered = (0..<100_000).map { "row \($0) 汉字🌲\n" }.joined()
+        try show(numbered)
+        precondition(viewport.isPaged)
+        try traverse(85, steps: 550)
+        try traverse(-85, steps: 400)
+        let before = atCenter()
+        for size in [NSSize(width: 390, height: 380), NSSize(width: 1640, height: 1100),
+                     NSSize(width: 820, height: 560)] {
+            window.setContentSize(size)
+            pane.scrollView.layoutSubtreeIfNeeded()
+            print("Resize", size, "visible", view.visibleRect, "offset", atCenter())
+            precondition(abs(atCenter() - before) < 1000)
+        }
+        let caret = try viewport.snapshot.offset(ofLine: 66_666)
+        pane.select(NSRange(caret..<caret), reveal: caret)
+        view.setMarkedText("zh", selectedRange: NSRange(2..<2), replacementRange: unspecified)
+        view.setMarkedText("zhong", selectedRange: NSRange(5..<5), replacementRange: unspecified)
+        let duringComposition = try document.snapshot!.read(NSRange(caret..<caret+4))
+        precondition(duringComposition == "row ")
+        view.insertText("中", replacementRange: unspecified)
+        let composed = try viewport.snapshot.read(NSRange(caret..<caret+4))
+        print("Composition", composed, "cursor", viewport.selection)
+        precondition(composed == "中row" && viewport.selection == NSRange(caret+1..<caret+1))
+        view.undo(nil)
+        let undone = try viewport.snapshot.read(NSRange(caret..<caret+4))
+        print("Composition undo", undone)
+        precondition(undone == "row ")
+        view.redo(nil)
+        let redone = try viewport.snapshot.read(NSRange(caret..<caret+4))
+        precondition(redone == "中row")
+        view.moveToBeginningOfDocument(nil)
+        for _ in 0..<600 { view.doCommand(by: #selector(NSResponder.moveDown(_:))) }
+        let line = try viewport.snapshot.line(at: viewport.selection.location)
+        precondition(line == 600, "Keyboard stopped at \(line)")
+        print("Keyboard reached line", line)
+        view.moveToEndOfDocumentAndModifySelection(nil)
+        let selected = viewport.selection
+        precondition(NSMaxRange(selected) == viewport.snapshot.length)
+        view.doCommand(by: #selector(NSResponder.moveLeftAndModifySelection(_:)))
+        precondition(viewport.selection.length == selected.length - 1)
+        try show(String(repeating: "abcdefghij", count: 200_000))
+        try traverse(85, steps: 300)
+        try traverse(-85, steps: 210)
+        for size in [NSSize(width: 2800, height: 1600), NSSize(width: 390, height: 280)] {
+            window.setContentSize(size)
+            pane.scrollView.layoutSubtreeIfNeeded()
+            scroll(0)
+            let last = viewport.globalOffset(at: NSPoint(x: 30, y: clip.bounds.height - 30))
+            print("Single line", size, "range", viewport.range, "bottom character", last)
+            precondition(last < NSMaxRange(viewport.range))
+            precondition(last > 0)
+        }
+        print("Viewport OK")
+    }
+}
