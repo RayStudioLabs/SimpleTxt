@@ -64,9 +64,13 @@ enum SessionTests {
         try verify(file, body)
         print("Open, duplicate focus and tab order passed")
         pane.textView.moveToEndOfDocument(nil)
+        DocumentQueues.insertions.isSuspended = true
+        DispatchQueue.global().asyncAfter(deadline: .now() + 3) { DocumentQueues.insertions.isSuspended = false }
         precondition(pane.paste(from: board))
         let save = NSMenuItem(title: "Save", action: NSSelectorFromString("saveDocument:"), keyEquivalent: "s")
         precondition(app.sendAction(save.action!, to: editor, from: save))
+        precondition(file.snapshot!.length == body.utf16.count, "Save blocked until paste finished")
+        DocumentQueues.insertions.isSuspended = false
         pane.textView.insertText("后续", replacementRange: unspecified)
         wait("save followed by typing") { !file.needsFileSave || editor.saveIssue(for: file) != nil }
         precondition(editor.saveIssue(for: file) == nil)
@@ -75,6 +79,38 @@ enum SessionTests {
         let expected = try TextEncoding.utf16LE.encode(full)
         precondition(written == expected)
         print("Immediately save after paste, type during save, compare UTF-16LE bytes passed")
+        let commands = app.mainMenu!.items.compactMap(\.submenu).flatMap(\.items)
+        func find(_ action: NSTextFinder.Action) {
+            let item = commands.first { $0.action == NSSelectorFromString("findInDocument:") && $0.tag == action.rawValue }!
+            precondition(app.sendAction(item.action!, to: item.target, from: item))
+        }
+        pane.textView.moveToBeginningOfDocument(nil)
+        find(.showFindInterface)
+        let bar = pane.scrollView.findBarView!
+        let fields = bar.subviews.compactMap { $0 as? NSStackView }.flatMap(\.arrangedSubviews)
+            .compactMap { $0 as? NSTextField }.filter(\.isEditable)
+        let query = fields.first { $0 is NSSearchField }!
+        let replacement = fields.first { !($0 is NSSearchField) }!
+        query.stringValue = "Pasted"
+        replacement.stringValue = "新内容"
+        find(.nextMatch)
+        wait("find from menu") { pane.viewport.selection.location == body.utf16.count }
+        find(.previousMatch)
+        wait("backward wrap") { pane.viewport.selection.location > full.utf16.count - 50 }
+        let priorRevision = file.revision
+        pane.find(.replaceAll)
+        precondition(app.sendAction(save.action!, to: editor, from: save))
+        wait("replace all followed by save") { file.revision > priorRevision && !file.needsFileSave }
+        let replaced = body + input.replacingOccurrences(of: "Pasted", with: "新内容") + "后续"
+        let afterReplace = try Data(contentsOf: a)
+        let updatedBytes = try TextEncoding.utf16LE.encode(replaced)
+        precondition(afterReplace == updatedBytes)
+        pane.find(.hideFindInterface)
+        pane.undo()
+        try verify(file, full)
+        precondition(app.sendAction(save.action!, to: editor, from: save))
+        wait("restore after replace all") { !file.needsFileSave }
+        print("Find menu, reverse wrap, 100,000 replacements, immediate save and single undo passed")
         editor.select(draft, in: controller)
         let draftPane = editor.pane(for: draft)
         precondition(draftPane.paste(from: board))

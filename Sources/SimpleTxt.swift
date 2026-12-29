@@ -42,6 +42,7 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var editingSince: Date?
     private var saving: BackgroundJob<WorkspaceWrite>?
     private var savingAs: BackgroundJob<Result<Void, Error>>?
+    private var queuedSaves = Set<UUID>()
     private var restoring: [UUID: BackgroundJob<Result<Error?, Error>>] = [:]
     private struct Opening {
         let url: URL
@@ -279,9 +280,10 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func discardPane(for document: TextDocument) {
-        if savingAs != nil { savingAs?.finish() }
+        savingAs?.finish()
         panes.removeValue(forKey: document.id)?.finishPendingEdits()
         restoring.removeValue(forKey: document.id)
+        queuedSaves.remove(document.id)
         document.unload(in: store)
     }
 
@@ -631,14 +633,32 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 }
             }
         } else {
-            prepareForSave(document)
-            startAutosave { [weak self, weak window] in
-                guard let self else { return }
-                if let issue = self.accessErrors[document.id] ?? self.workspaceError {
-                    self.alert(self.language.text("saveProblem"), detail: issue.text(in: self.language), in: window)
-                } else if let url = document.fileURL {
-                    self.recordRecentFile(url)
-                }
+            requestSave(document)
+        }
+    }
+
+    // Keep the event loop free while a paste, replacement or earlier save
+    // finishes. Recheck the latest revision when the queued command runs.
+    private func requestSave(_ document: TextDocument) {
+        guard let window = sourceOfTab(document.id)?.window, queuedSaves.insert(document.id).inserted else { return }
+        let retry = { [weak self] in
+            guard let self else { return }
+            self.queuedSaves.remove(document.id)
+            self.requestSave(document)
+        }
+        if let savingAs { savingAs.afterCommit(retry); return }
+        if let saving { saving.afterCommit(retry); return }
+        let pane = pane(for: document)
+        if let loading = restoring[document.id] { loading.afterCommit(retry); return }
+        if pane.deferSaveUntilEdited(retry) { return }
+        queuedSaves.remove(document.id)
+        pane.finishPendingEdits()
+        startAutosave { [weak self, weak window] in
+            guard let self else { return }
+            if let issue = self.accessErrors[document.id] ?? self.workspaceError {
+                self.alert(self.language.text("saveProblem"), detail: issue.text(in: self.language), in: window)
+            } else if let url = document.fileURL {
+                self.recordRecentFile(url)
             }
         }
     }
@@ -676,12 +696,12 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func prepareForSave(_ document: TextDocument) {
-        savingAs?.finish()
-        saving?.finish()
         // A context-menu save can target a restored tab not yet displayed.
         if document.snapshot == nil { _ = pane(for: document) }
         restoring[document.id]?.finish()
         panes[document.id]?.finishPendingEdits()
+        savingAs?.finish()
+        while let saving { saving.finish() }
     }
 
     private func scheduleAutosave(editing document: TextDocument? = nil) {
@@ -754,7 +774,7 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func flushAutosave() -> Bool {
         panes.values.forEach { $0.finishPendingEdits() }
         savingAs?.finish()
-        saving?.finish()
+        while let saving { saving.finish() }
         startAutosave()
         saving?.finish()
         return workspaceError == nil
@@ -762,6 +782,11 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func saveIssue(for document: TextDocument) -> String? {
         (workspaceError ?? accessErrors[document.id])?.text(in: language)
+    }
+
+    @objc private func findInDocument(_ item: NSMenuItem) {
+        guard let document = activeWindow?.session.selection else { return }
+        pane(for: document).textView.performFindPanelAction(item)
     }
 
     @objc private func associateTextFiles() {
@@ -832,7 +857,7 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(reopenClosedTab): return !workspace.closedTabs.isEmpty
         case #selector(previousTab), #selector(nextTab), #selector(detachCurrentTab):
             return (activeWindow?.session.tabs.count ?? 0) > 1
-        case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)):
+        case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)), #selector(findInDocument(_:)):
             guard let window = window(forTab: item.representedObject as? UUID)?.window else { return false }
             return window.attachedSheet == nil
         case #selector(closeCurrentTab), #selector(closeCurrentWindow):
@@ -894,10 +919,15 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         add(edit, "copy", #selector(NSText.copy(_:)), "c")
         add(edit, "paste", #selector(NSText.paste(_:)), "v")
         add(edit, "selectAll", #selector(NSText.selectAll(_:)), "a")
-        let find = NSMenuItem(title: "", action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f")
-        find.tag = NSTextFinder.Action.showFindInterface.rawValue
-        edit.addItem(find)
-        localizedMenuItems.append((find, "find"))
+        for (name, action, key) in [("find", NSTextFinder.Action.showFindInterface, "f"),
+                                    ("findNext", .nextMatch, "g"), ("findPrevious", .previousMatch, "g")] {
+            let find = NSMenuItem(title: "", action: #selector(findInDocument(_:)), keyEquivalent: key)
+            find.target = self
+            find.tag = action.rawValue
+            if action == .previousMatch { find.keyEquivalentModifierMask = [.command, .shift] }
+            edit.addItem(find)
+            localizedMenuItems.append((find, name))
+        }
 
         let appearance = makeMenu("appearance")
         let languageItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")

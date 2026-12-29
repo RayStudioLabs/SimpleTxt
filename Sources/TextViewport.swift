@@ -22,6 +22,7 @@ final class TextViewport: NSObject {
     private var resizing = false
     private var layoutWidth: CGFloat = 0
     private var measuredHeight: CGFloat = 0
+    private var measuredLines = 0
     private var needsRemount = false
     var onError: ((Error) -> Void)?
 
@@ -147,8 +148,11 @@ final class TextViewport: NSObject {
         manager.ensureLayout(for: container)
         let used = max(manager.usedRect(for: container).maxY, manager.extraLineFragmentRect.maxY)
         measuredHeight = ceil(max(lineHeight, used) + 2 * textView.textContainerInset.height)
-        let start = try snapshot.line(at: range.location) + range.location / columns
-        let end = try snapshot.line(at: NSMaxRange(range)) + NSMaxRange(range) / columns
+        let first = try snapshot.line(at: range.location)
+        let last = try snapshot.line(at: NSMaxRange(range))
+        measuredLines = last - first + 1
+        let start = first + range.location / columns
+        let end = last + NSMaxRange(range) / columns
         let total = snapshot.lineCount - 1 + snapshot.length / columns
         // Adjust only the estimated heights before and after this page. The
         // measured rectangle and actual glyph positions are always exact.
@@ -299,7 +303,8 @@ final class TextViewport: NSObject {
             defer { updating = false }
             try measure()
             let top = textView.frame.minY
-            if (range.location > 0 && top + 16 > clip.bounds.minY)
+            if measuredLines > max(300, 8 * visibleRows)
+                || (range.location > 0 && top + 16 > clip.bounds.minY)
                 || (NSMaxRange(range) < snapshot.length && top + measuredHeight - 16 < clip.bounds.maxY) {
                 let distance = top + lineTop(head) - clip.bounds.minY
                 try reload(around: head, distance: min(max(16, distance), clip.bounds.height * 0.85))

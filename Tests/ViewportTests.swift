@@ -69,6 +69,7 @@ enum ViewportTests {
         precondition(NSApp.sendAction(menu.action!, to: view, from: menu))
         precondition(view.string == "a\nb\nc")
         print("Native small editor undo validated")
+        precondition(!viewport.isPaged)
         try show("")
         pane.history.removeAllActions()
         let board = NSPasteboard.withUniqueName()
@@ -101,6 +102,27 @@ enum ViewportTests {
             }
         }
         print("Offscreen caret backspace, delete and right arrow passed")
+        func mouse(_ type: NSEvent.EventType, at y: CGFloat, flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            let point = clip.convert(NSPoint(x: 48, y: clip.bounds.minY + y), to: nil)
+            return NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags, timestamp: 0,
+                                      windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+                                      clickCount: 1, pressure: 0.5)!
+        }
+        scroll(0)
+        view.mouseDown(with: mouse(.leftMouseDown, at: 45))
+        let beginning = viewport.selection.location
+        for _ in 0..<55 {
+            view.mouseDragged(with: mouse(.leftMouseDragged, at: clip.bounds.height + 110))
+        }
+        view.mouseUp(with: mouse(.leftMouseUp, at: clip.bounds.height + 110))
+        precondition(viewport.selection.location == beginning)
+        precondition(viewport.range.location > beginning && !viewport.containsSelection)
+        let end = NSMaxRange(viewport.selection)
+        scroll(450_000)
+        view.mouseDown(with: mouse(.leftMouseDown, at: 200, flags: .shift))
+        view.mouseUp(with: mouse(.leftMouseUp, at: 200, flags: .shift))
+        precondition(viewport.selection.location == beginning && NSMaxRange(viewport.selection) > end)
+        print("Drag and Shift-click across windows", viewport.selection)
         let edge = NSMaxRange(viewport.range) - 1
         pane.select(NSRange(edge..<edge), reveal: edge)
         checkCoverage()
@@ -182,6 +204,20 @@ enum ViewportTests {
         view.insertText(String(repeating: "\n", count: 12_000), replacementRange: unspecified)
         precondition(viewport.snapshot.lineCount == 12_001)
         precondition(viewport.range.length < 500)
+        let small = TextDocument(untitledNumber: 2)
+        small.edit(try TextSnapshot(String(repeating: "a\n", count: 2_998) as NSString))
+        let growing = EditorPane(document: small, onChange: {}, onError: { fatalError("\($0)") })
+        window.contentView = growing.scrollView
+        window.makeFirstResponder(growing.textView)
+        precondition(!growing.viewport.isPaged)
+        growing.textView.moveToEndOfDocument(nil)
+        for i in 0..<450 {
+            growing.textView.insertText("\n", replacementRange: unspecified)
+            precondition(growing.viewport.isPaged)
+            precondition(small.snapshot!.lineCount == 3_000 + i)
+            precondition(growing.viewport.range.length < 500)
+        }
+        print("Live threshold transition and 450 consecutive line breaks passed")
         print("Viewport OK")
     }
 }

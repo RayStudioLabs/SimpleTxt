@@ -121,6 +121,7 @@ final class TextDocument: Codable {
     // Unselected and closed tabs can stay as references. Never discard an
     // unsaved snapshot unless a corresponding workspace body exists.
     func unload(in store: WorkspaceStore) {
+        guard snapshot != nil else { return }
         if text != nil || body?.isCurrent(in: store) == true { snapshot = nil }
     }
 
@@ -232,21 +233,10 @@ final class TextDocument: Codable {
 
     fileprivate func prepareBody(in store: WorkspaceStore) throws {
         if let body {
-            if body.isCurrent(in: store) { return }
-            // The recovery file was removed or touched. Rebuild from a live
-            // snapshot or verify the bytes before trusting the reference again.
-            if snapshot == nil {
-                let url = store.bodyURL(body.id)
-                if let version = try TextEncoding.Version.current(url),
-                   try TextEncoding.hash(of: url) == body.hash {
-                    self.body = BodyReference(id: body.id, hash: body.hash, version: version)
-                    return
-                }
-                guard let fileURL, !needsFileSave else { throw CocoaError(.fileReadCorruptFile) }
-                let (value, _, hash) = try Self.read(fileURL)
-                guard hash == diskHash else { throw CocoaError(.fileReadCorruptFile) }
-                snapshot = value
-            }
+            // An unloaded tab keeps its previous reference. Verify on load so
+            // a damaged old tab cannot block saving all other drafts. For a
+            // live tab, rebuild any missing or changed recovery file now.
+            if snapshot == nil || body.isCurrent(in: store) { return }
         }
         if let text {
             if text.utf16.count <= Self.inlineLimit { return }
@@ -346,17 +336,17 @@ final class WorkspaceStore {
     private let directory: URL
     private var committed = Set<UUID>()
 
-    init(file: URL? = nil) {
+    init(file: URL? = nil, legacyFile: URL? = nil) {
         if let file {
             self.file = file
-            legacyFile = nil
+            self.legacyFile = legacyFile
         } else {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             let development = Bundle.main.bundleIdentifier == "local.simpletxt.editor.development"
             let folder = support.appendingPathComponent(development ? "SimpleTxt Development" : "SimpleTxt",
                                                         isDirectory: true)
             self.file = folder.appendingPathComponent("Workspace-v2.json")
-            legacyFile = folder.appendingPathComponent("Workspace.json")
+            self.legacyFile = folder.appendingPathComponent("Workspace.json")
         }
         directory = self.file.deletingPathExtension().appendingPathExtension("documents")
     }

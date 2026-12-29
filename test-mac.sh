@@ -15,7 +15,7 @@ done
 /bin/bash -c 'trap "" XFSZ; ulimit -f 16; exec "$1" snapshot --limited-file' _ "$binary" | tee "$output/disk-error.log"
 
 if [[ "${1:-}" == "--stress" ]]; then
-    for suite in snapshot codec find; do
+    for suite in snapshot codec find baseline paste open single migration; do
         /usr/bin/time -l "$binary" "$suite" --stress 2>&1 | tee "$output/$suite-stress.log"
     done
 fi

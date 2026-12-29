@@ -15,6 +15,7 @@ final class BackgroundJob<Output> {
 
     private let work: Work
     private var completion: ((Output) -> Void)?
+    private var waiting: [() -> Void] = []
 
     init(on queue: OperationQueue, run: @escaping () -> Output, completion: @escaping (Output) -> Void) {
         self.completion = completion
@@ -30,7 +31,12 @@ final class BackgroundJob<Output> {
         self.completion = nil
         work.waitUntilFinished()
         if let result = work.result { completion(result) }
+        let callbacks = waiting
+        waiting.removeAll()
+        callbacks.forEach { $0() }
     }
+
+    func afterCommit(_ action: @escaping () -> Void) { waiting.append(action) }
 }
 
 enum DocumentQueues {

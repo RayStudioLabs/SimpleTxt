@@ -96,6 +96,14 @@ final class EditorPane: NSObject, NSTextViewDelegate, @preconcurrency NSTextStor
         if includingMarkedText && compositionStart != nil { textView.unmarkText() }
     }
 
+    func deferSaveUntilEdited(_ action: @escaping () -> Void) -> Bool {
+        if let insertion {
+            insertion.afterCommit(action)
+            return true
+        }
+        return finder?.waitForReplacement(action) == true
+    }
+
     // Provisional IME characters belong to the view, not the last committed
     // draft. Neither autosave nor undo should expose intermediate spellings.
     func beginComposition() {

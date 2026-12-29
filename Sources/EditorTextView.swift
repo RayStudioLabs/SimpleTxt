@@ -7,6 +7,9 @@ final class EditorTextView: NSTextView {
     weak var pane: EditorPane?
     private var paged: Bool { pane?.viewport.isPaged == true }
     private var composing = false
+    private var dragAnchor: Int?
+    private var dragTimer: Timer?
+    private var dragEvent: NSEvent?
 
     // Keep AppKit from registering page-relative undo operations alongside our snapshots.
     override var undoManager: UndoManager? { nil }
@@ -115,13 +118,60 @@ final class EditorTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         pane?.finishPendingEdits()
-        if let pane, paged, event.modifierFlags.contains(.shift), event.clickCount == 1 {
+        if let pane, paged, event.clickCount == 1, event.modifierFlags.intersection([.option, .command]).isEmpty {
+            window?.makeFirstResponder(self)
             let hit = pane.viewport.globalOffset(at: convert(event.locationInWindow, from: nil))
-            pane.extend(to: hit, reveal: false)
+            let anchor = event.modifierFlags.contains(.shift) ? pane.viewport.anchor : hit
+            dragAnchor = anchor
+            pane.select(NSRange(min(anchor, hit)..<max(anchor, hit)), anchor: anchor)
             return
         }
         super.mouseDown(with: event)
         pane?.viewport.readSelection(force: true)
+    }
+
+    // TextKit tracks a drag using local offsets. Keep the anchor in the
+    // document instead so the selection survives a page swap mid-drag.
+    override func mouseDragged(with event: NSEvent) {
+        guard dragAnchor != nil else { return super.mouseDragged(with: event) }
+        dragEvent = event
+        updateDrag()
+    }
+
+    @objc private func updateDrag() {
+        guard let event = dragEvent, let anchor = dragAnchor, let pane, window != nil else {
+            endDrag()
+            return
+        }
+        let scrolling = autoscroll(with: event)
+        let point = convert(event.locationInWindow, from: nil)
+        let edge = NSPoint(x: point.x, y: min(visibleRect.maxY - 1, max(visibleRect.minY, point.y)))
+        let hit = pane.viewport.globalOffset(at: edge)
+        pane.select(NSRange(min(anchor, hit)..<max(anchor, hit)), anchor: anchor)
+        dragTimer?.invalidate()
+        if scrolling {
+            let timer = Timer(timeInterval: 1.0 / 30, target: self, selector: #selector(updateDrag),
+                              userInfo: nil, repeats: false)
+            RunLoop.main.add(timer, forMode: .common)
+            dragTimer = timer
+        }
+    }
+
+    private func endDrag() {
+        dragTimer?.invalidate()
+        dragTimer = nil
+        dragEvent = nil
+        dragAnchor = nil
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard dragAnchor != nil else { return super.mouseUp(with: event) }
+        endDrag()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { endDrag() }
     }
 
     override func moveToBeginningOfDocument(_ sender: Any?) {

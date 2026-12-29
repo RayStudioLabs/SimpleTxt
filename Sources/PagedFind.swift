@@ -279,6 +279,13 @@ final class PagedFindBar: NSObject, NSSearchFieldDelegate {
     private weak var client: PagedFindClient?
     private var operation: FindOperation?
     var replacing: Bool { operation?.isReplacement == true }
+    private var afterReplacement: (() -> Void)?
+
+    func waitForReplacement(_ action: @escaping () -> Void) -> Bool {
+        guard replacing else { return false }
+        afterReplacement = action
+        return true
+    }
     private var typedQuery = false
     private var language = InterfaceLanguage.english
     private let bar = NSView()
@@ -467,6 +474,9 @@ final class PagedFindBar: NSObject, NSSearchFieldDelegate {
 
     private func complete(_ job: FindOperation) {
         guard operation === job else { return }
+        let callback = afterReplacement
+        afterReplacement = nil
+        defer { callback?() }
         operation = nil
         progress.stopAnimation(nil)
         guard let client, job.revision == client.findRevision, let result = job.result else { return }
