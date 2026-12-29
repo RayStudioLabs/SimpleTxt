@@ -55,3 +55,12 @@
 "workspaceSaveUnavailable" = "Não foi possível salvar o espaço de trabalho";
 "workspaceUnreadable" = "Não foi possível ler o arquivo do espaço de trabalho. O salvamento automático está indisponível.";
 "workspaceUpdateFailed" = "Não foi possível atualizar o espaço de trabalho.\n%@";
+"findPrevious" = "Correspondência anterior";
+"findNext" = "Próxima correspondência";
+"findMatchCase" = "Diferenciar maiúsculas de minúsculas";
+"findClose" = "Fechar barra de busca";
+"replace" = "Substituir";
+"replaceAll" = "Substituir tudo";
+"replaceWith" = "Substituir por…";
+"findNone" = "Sem resultados";
+"findReplaced" = "Substituições (%@)";

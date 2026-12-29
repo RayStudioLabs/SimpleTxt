@@ -55,3 +55,12 @@
 "workspaceSaveUnavailable" = "Der Arbeitsbereich konnte nicht gespeichert werden";
 "workspaceUnreadable" = "Die Arbeitsbereichsdatei konnte nicht gelesen werden. Automatisches Speichern ist nicht verfügbar.";
 "workspaceUpdateFailed" = "Der Arbeitsbereich konnte nicht aktualisiert werden.\n%@";
+"findPrevious" = "Vorheriger Treffer";
+"findNext" = "Nächster Treffer";
+"findMatchCase" = "Groß- und Kleinschreibung beachten";
+"findClose" = "Suchleiste schließen";
+"replace" = "Ersetzen";
+"replaceAll" = "Alle ersetzen";
+"replaceWith" = "Ersetzen durch…";
+"findNone" = "Keine Treffer";
+"findReplaced" = "%@ ersetzt";

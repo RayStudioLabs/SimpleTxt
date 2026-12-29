@@ -55,3 +55,12 @@
 "workspaceSaveUnavailable" = "Impossible d’enregistrer l’espace de travail";
 "workspaceUnreadable" = "Impossible de lire le fichier de l’espace de travail. L’enregistrement automatique est indisponible.";
 "workspaceUpdateFailed" = "Impossible de mettre à jour l’espace de travail.\n%@";
+"findPrevious" = "Occurrence précédente";
+"findNext" = "Occurrence suivante";
+"findMatchCase" = "Respecter la casse";
+"findClose" = "Fermer la barre de recherche";
+"replace" = "Remplacer";
+"replaceAll" = "Tout remplacer";
+"replaceWith" = "Remplacer par…";
+"findNone" = "Aucun résultat";
+"findReplaced" = "Remplacements (%@)";

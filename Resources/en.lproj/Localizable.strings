@@ -55,3 +55,12 @@
 "workspaceSaveUnavailable" = "Could Not Save the Workspace";
 "workspaceUnreadable" = "The workspace file could not be read. Autosave is unavailable.";
 "workspaceUpdateFailed" = "Could not update the workspace.\n%@";
+"findPrevious" = "Previous match";
+"findNext" = "Next match";
+"findMatchCase" = "Match case";
+"findClose" = "Close find bar";
+"replace" = "Replace";
+"replaceAll" = "Replace All";
+"replaceWith" = "Replace with…";
+"findNone" = "No matches";
+"findReplaced" = "Replaced %@";
