@@ -1,6 +1,5 @@
 import Foundation
 
-@main
 enum WorkspaceTests {
     static func main() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -35,6 +34,16 @@ enum WorkspaceTests {
         let reopened = restored.closedTabs[0]
         try reopened.loadDraft(in: store)
         try compare(reopened, draftText)
+        let draftBody = try first.first { try Data(contentsOf: directory.appendingPathComponent($0)).contains(0) }!
+        try manager.removeItem(at: directory.appendingPathComponent(draftBody))
+        draft.unload(in: store)
+        precondition(draft.snapshot != nil)
+        try store.save(state)
+        draft.unload(in: store)
+        precondition(draft.snapshot == nil)
+        try draft.loadDraft(in: store)
+        try compare(draft, draftText)
+        print("Missing recovery file rebuilt from active snapshot before unloading")
         let orphan = root.appendingPathComponent("Workspace.documents/unrelated")
         try Data().write(to: orphan)
         print("Manifest", size, "bytes. Large bodies reused, lazy load and mixed line endings passed.")
@@ -61,6 +70,25 @@ enum WorkspaceTests {
         let retained = try bodies()
         precondition(retained.count == 3)
         print("Delayed autosave, second edit, UTF-16BE bytes and scoped cleanup passed.")
+
+        let savedFile = root.appendingPathComponent("prior.json")
+        try manager.moveItem(at: file, to: savedFile)
+        try manager.createDirectory(at: file, withIntermediateDirectories: false)
+        for index in 0..<3 {
+            draft.edit(try TextSnapshot((draftText + String(index)) as NSString))
+            let write = WorkspaceWrite(state.checkpoint(), store: store, canWriteWorkspace: true)
+            precondition(!write.saved && write.workspaceError != nil)
+            draft.acceptCheckpoint(write.documents[1], wroteFile: false, savedWorkspace: write.saved)
+            let still = try bodies()
+            precondition(still == retained)
+        }
+        try manager.removeItem(at: file)
+        try manager.moveItem(at: savedFile, to: file)
+        try store.save(state)
+        let recovered = try store.load().closedTabs[0]
+        try recovered.loadDraft(in: store)
+        try compare(recovered, draftText + "2")
+        print("Three interrupted manifest writes rolled back without leaking recovery files.")
 
         let other = Data("external change".utf8)
         try other.write(to: url)
@@ -94,7 +122,9 @@ enum WorkspaceTests {
         ]]
         try JSONSerialization.data(withJSONObject: original).write(to: legacy)
         let legacyStore = WorkspaceStore(file: legacy)
+        precondition(legacyStore.needsStreaming)
         let old = try legacyStore.load()
+        precondition(old.documents[0].snapshot == nil)
         try legacyStore.save(old)
         let migrated = try legacyStore.load().closedTabs[0]
         try migrated.loadDraft(in: legacyStore)
@@ -112,6 +142,24 @@ enum WorkspaceTests {
             precondition(corrupt.snapshot == nil)
         }
         print("Legacy workspace migration and damaged body detection passed.")
+        // Split before/inside surrogate escapes, literal emoji, escape pairs,
+        // an escaped key-like string and a multi-byte scalar.
+        for split in 0...15 {
+            let prefix = String(repeating: "z", count: 65_535 - split)
+            let escape = #"\ud83d\ude00\\\r\n\"text\":一🐳"#
+            let suffix = "😀\\\r\n\"text\":一🐳"
+            let json = """
+            {"nextUntitled":1,"windows":[],"closedTabs":[
+            {"id":"\(id)","name":"a","fileURL":null,"encoding":"utf8","needsFileSave":false,
+            "text" : "\(prefix)\(escape)\(prefix)\(escape)"}
+            ]}
+            """
+            try Data(json.utf8).write(to: legacy)
+            let loaded = try legacyStore.load().documents[0]
+            try loaded.loadDraft(in: legacyStore)
+            try compare(loaded, prefix + suffix + prefix + suffix)
+        }
+        print("Legacy JSON split escapes, surrogate pairs and embedded keys passed")
     }
 
     static func compare(_ doc: TextDocument, _ expected: String) throws {

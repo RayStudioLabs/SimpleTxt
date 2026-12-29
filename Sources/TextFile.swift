@@ -168,21 +168,33 @@ enum TextEncoding: String, Codable {
     }
 
     /// Detect a concurrent replacement or in-place change during a long read or conflict check.
-    private struct Version: Equatable {
-        let device: UInt64?
-        let inode: UInt64?
-        let size: UInt64?
-        let modified: Date?
+    struct Version: Equatable, Codable {
+        let device: Int32
+        let inode: UInt64
+        let size: Int64
+        let modified, modifiedNS, changed, changedNS: Int
 
         init(of url: URL) throws {
-            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-            guard attributes[.type] as? FileAttributeType == .typeRegular else {
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else {
+                if errno == ENOENT { throw CocoaError(.fileReadNoSuchFile) }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            guard info.st_mode & S_IFMT == S_IFREG else {
                 throw DocumentError.changedOnDisk
             }
-            device = (attributes[.systemNumber] as? NSNumber)?.uint64Value
-            inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value
-            size = (attributes[.size] as? NSNumber)?.uint64Value
-            modified = attributes[.modificationDate] as? Date
+            device = info.st_dev
+            inode = info.st_ino
+            size = info.st_size
+            modified = info.st_mtimespec.tv_sec
+            modifiedNS = info.st_mtimespec.tv_nsec
+            changed = info.st_ctimespec.tv_sec
+            changedNS = info.st_ctimespec.tv_nsec
+        }
+
+        static func current(_ url: URL) throws -> Self? {
+            do { return try Version(of: url) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
         }
     }
 
@@ -222,7 +234,8 @@ enum TextEncoding: String, Codable {
         produce: (_ append: (String) throws -> Void) throws -> Void
     ) throws -> String {
         let manager = FileManager.default
-        if expectedHash != nil && !manager.fileExists(atPath: url.path) {
+        let original = try Version.current(url)
+        if expectedHash != nil && original == nil {
             throw DocumentError.changedOnDisk
         }
         let folder = url.deletingLastPathComponent()
@@ -250,11 +263,14 @@ enum TextEncoding: String, Codable {
             }
             if current == digest { return digest }
             guard current == expectedHash else { throw DocumentError.changedOnDisk }
-        } else if !manager.fileExists(atPath: url.path) {
-            try manager.moveItem(at: staged, to: url)
-            return digest
         } else {
-            _ = try Version(of: url)
+            // Save As authorizes replacement of the selected destination,
+            // not a file another process created or modified while staging.
+            guard try Version.current(url) == original else { throw DocumentError.changedOnDisk }
+            if original == nil {
+                try manager.moveItem(at: staged, to: url)
+                return digest
+            }
         }
         _ = try manager.replaceItemAt(url, withItemAt: staged)
         return digest

@@ -21,6 +21,11 @@ enum DocumentError: Error {
 private struct BodyReference: Codable {
     let id: UUID
     let hash: String
+    let version: TextEncoding.Version
+
+    func isCurrent(in store: WorkspaceStore) -> Bool {
+        (try? TextEncoding.Version(of: store.bodyURL(id))) == version
+    }
 }
 
 final class TextDocument: Codable {
@@ -36,6 +41,7 @@ final class TextDocument: Codable {
     private(set) var needsFileSave = false
     private var text: String?
     private var body: BodyReference?
+    private var legacyDraft: TextSnapshot?
     private(set) var snapshot: TextSnapshot?
     private(set) var revision: UInt64 = 0
 
@@ -69,6 +75,7 @@ final class TextDocument: Codable {
         needsFileSave = other.needsFileSave
         text = other.text
         body = other.body
+        legacyDraft = other.legacyDraft
         snapshot = other.snapshot
         revision = other.revision
     }
@@ -84,6 +91,7 @@ final class TextDocument: Codable {
         snapshot = value
         text = nil
         body = nil
+        legacyDraft = nil
         revision &+= 1
         needsFileSave = fileURL != nil
     }
@@ -102,6 +110,7 @@ final class TextDocument: Codable {
         if diskHash != hash {
             text = nil
             body = nil
+            legacyDraft = nil
             revision &+= 1
         }
         snapshot = value
@@ -111,13 +120,15 @@ final class TextDocument: Codable {
 
     // Unselected and closed tabs can stay as references. Never discard an
     // unsaved snapshot unless a corresponding workspace body exists.
-    func unload() {
-        if text != nil || body != nil { snapshot = nil }
+    func unload(in store: WorkspaceStore) {
+        if text != nil || body?.isCurrent(in: store) == true { snapshot = nil }
     }
 
     func loadDraft(in store: WorkspaceStore) throws {
         guard snapshot == nil else { return }
-        if let text {
+        if let legacyDraft {
+            snapshot = legacyDraft
+        } else if let text {
             snapshot = try TextSnapshot(text as NSString)
         } else if let body {
             let (value, format, hash) = try Self.read(store.bodyURL(body.id))
@@ -149,6 +160,7 @@ final class TextDocument: Codable {
         guard !loaded.needsFileSave, loaded.revision != revision else { return }
         text = loaded.text
         body = loaded.body
+        legacyDraft = loaded.legacyDraft
         encoding = loaded.encoding
         diskHash = loaded.diskHash
         revision = loaded.revision
@@ -156,7 +168,13 @@ final class TextDocument: Codable {
 
     func refersTo(_ url: URL) -> Bool {
         guard let fileURL else { return false }
-        if fileURL == url.standardizedFileURL.resolvingSymlinksInPath() { return true }
+        return Self.sameFile(fileURL, url)
+    }
+
+    static func sameFile(_ fileURL: URL, _ url: URL) -> Bool {
+        if fileURL.standardizedFileURL.resolvingSymlinksInPath() == url.standardizedFileURL.resolvingSymlinksInPath() {
+            return true
+        }
         let key: Set<URLResourceKey> = [.fileResourceIdentifierKey]
         guard
             let current = try? fileURL.resourceValues(forKeys: key).fileResourceIdentifier as? NSObject,
@@ -201,14 +219,41 @@ final class TextDocument: Codable {
 
     fileprivate var bodyID: UUID? { body?.id }
 
+    fileprivate func importLegacyDraft(_ values: inout [String: TextSnapshot]) {
+        guard let text, let draft = values.removeValue(forKey: text) else { return }
+        legacyDraft = draft
+        self.text = nil
+    }
+
+    fileprivate func discardPreparedBody() {
+        // prepareBody always keeps its source until the manifest commit.
+        body = nil
+    }
+
     fileprivate func prepareBody(in store: WorkspaceStore) throws {
-        if body != nil { return }
+        if let body {
+            if body.isCurrent(in: store) { return }
+            // The recovery file was removed or touched. Rebuild from a live
+            // snapshot or verify the bytes before trusting the reference again.
+            if snapshot == nil {
+                let url = store.bodyURL(body.id)
+                if let version = try TextEncoding.Version.current(url),
+                   try TextEncoding.hash(of: url) == body.hash {
+                    self.body = BodyReference(id: body.id, hash: body.hash, version: version)
+                    return
+                }
+                guard let fileURL, !needsFileSave else { throw CocoaError(.fileReadCorruptFile) }
+                let (value, _, hash) = try Self.read(fileURL)
+                guard hash == diskHash else { throw CocoaError(.fileReadCorruptFile) }
+                snapshot = value
+            }
+        }
         if let text {
             if text.utf16.count <= Self.inlineLimit { return }
             // One-time migration from a 1.0 workspace with inline text.
             try loadDraft(in: store)
         }
-        guard let snapshot else { throw CocoaError(.fileReadCorruptFile) }
+        guard let snapshot = snapshot ?? legacyDraft else { throw CocoaError(.fileReadCorruptFile) }
         if snapshot.length <= Self.inlineLimit {
             text = try snapshot.read(NSRange(location: 0, length: snapshot.length))
         } else {
@@ -216,12 +261,17 @@ final class TextDocument: Codable {
             let hash = try TextEncoding.utf8BOM.write(to: store.bodyURL(key), checking: nil) { append in
                 try snapshot.forEachChunk(append)
             }
-            body = BodyReference(id: key, hash: hash)
+            do {
+                body = try BodyReference(id: key, hash: hash, version: TextEncoding.Version(of: store.bodyURL(key)))
+            } catch {
+                try? FileManager.default.removeItem(at: store.bodyURL(key))
+                throw error
+            }
             text = nil
         }
     }
 
-    func acceptCheckpoint(_ saved: TextDocument, wroteFile: Bool) {
+    func acceptCheckpoint(_ saved: TextDocument, wroteFile: Bool, savedWorkspace: Bool = true) {
         guard fileURL == saved.fileURL else { return }
         // If typing continued while the old version was being saved, the
         // next write must compare against its new hash, but stay dirty.
@@ -230,8 +280,10 @@ final class TextDocument: Codable {
         }
         guard revision == saved.revision else { return }
         needsFileSave = saved.needsFileSave
+        guard savedWorkspace else { return }
         text = saved.text
         body = saved.body
+        legacyDraft = nil
     }
 }
 
@@ -318,14 +370,24 @@ final class WorkspaceStore {
         return file
     }
 
+    var needsStreaming: Bool {
+        ((try? TextEncoding.Version(of: source).size) ?? 0) >= LegacyWorkspace.blockSize
+    }
+
     func load() throws -> WorkspaceState {
-        let data: Data
-        do {
-            data = try Data(contentsOf: source, options: .mappedIfSafe)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return WorkspaceState()
+        let url = source
+        guard let version = try TextEncoding.Version.current(url) else { return WorkspaceState() }
+        let state: WorkspaceState
+        if version.size >= LegacyWorkspace.blockSize {
+            var values: [String: TextSnapshot]
+            (state, values) = try LegacyWorkspace.read(url)
+            for document in state.documents { document.importLegacyDraft(&values) }
+            guard values.isEmpty, try TextEncoding.Version(of: url) == version else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        } else {
+            state = try JSONDecoder().decode(WorkspaceState.self, from: Data(contentsOf: url))
         }
-        let state = try JSONDecoder().decode(WorkspaceState.self, from: data)
         committed = Set(state.documents.compactMap(\.bodyID))
         return state
     }
@@ -335,8 +397,18 @@ final class WorkspaceStore {
         try manager.createDirectory(at: directory, withIntermediateDirectories: true,
                                     attributes: [.posixPermissions: 0o700])
         let documents = state.documents
-        for document in documents { try document.prepareBody(in: self) }
-        try JSONEncoder().encode(state).write(to: file, options: .atomic)
+        let prior = Set(documents.compactMap(\.bodyID))
+        do {
+            for document in documents { try document.prepareBody(in: self) }
+            try JSONEncoder().encode(state).write(to: file, options: .atomic)
+        } catch {
+            for document in documents {
+                guard let id = document.bodyID, !prior.contains(id) else { continue }
+                try? manager.removeItem(at: bodyURL(id))
+                document.discardPreparedBody()
+            }
+            throw error
+        }
         // Reclaim only bodies that belonged to the previous successful
         // checkpoint. Never sweep unrecognized files or archived manifests.
         let live = Set(documents.compactMap(\.bodyID))

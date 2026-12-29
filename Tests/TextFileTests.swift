@@ -1,7 +1,6 @@
 import Foundation
 import CryptoKit
 
-@main
 enum TextFileTests {
     private static let block = 64 * 1024
     private enum Failure: Error { case callback, check(String, Int) }
@@ -195,6 +194,16 @@ enum TextFileTests {
             _ = try TextEncoding.utf8.write(to: file, checking: next) { try $0("recreated") }
         }
         try check(!manager.fileExists(atPath: file.path), "Deleted file was recreated")
+        for _ in 0..<2 {
+            try rejects(.changedOnDisk) {
+                _ = try TextEncoding.utf8.write(to: file, checking: nil) { append in
+                    try append("Save As")
+                    try external.write(to: file, options: .atomic)
+                }
+            }
+            try check(try Data(contentsOf: file) == external, "Concurrent creation or replacement lost")
+        }
+        try manager.removeItem(at: file)
         try manager.createDirectory(at: file, withIntermediateDirectories: false)
         try rejects(.changedOnDisk) {
             _ = try TextEncoding.utf8.write(to: file, checking: nil) { try $0("wrong type") }

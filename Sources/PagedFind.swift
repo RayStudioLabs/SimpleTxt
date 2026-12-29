@@ -278,6 +278,7 @@ final class PagedFindBar: NSObject, NSSearchFieldDelegate {
 
     private weak var client: PagedFindClient?
     private var operation: FindOperation?
+    var replacing: Bool { operation?.isReplacement == true }
     private var typedQuery = false
     private var language = InterfaceLanguage.english
     private let bar = NSView()

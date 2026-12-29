@@ -145,6 +145,8 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
     private let plus = NSButton()
     private let windowHandle = NSView()
     private let rightWindowHandle = NSView()
+    private let fileProgress = NSProgressIndicator()
+    private var openCount = 0
     private(set) var palette: EditorPalette
     private let editor = NSView()
     private var tabs: [DocumentTab] = []
@@ -208,6 +210,15 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func configureViews() {
+        fileProgress.style = .spinning
+        fileProgress.controlSize = .small
+        fileProgress.isDisplayedWhenStopped = false
+        fileProgress.translatesAutoresizingMaskIntoConstraints = false
+        rightWindowHandle.addSubview(fileProgress)
+        NSLayoutConstraint.activate([
+            fileProgress.centerXAnchor.constraint(equalTo: rightWindowHandle.centerXAnchor),
+            fileProgress.centerYAnchor.constraint(equalTo: rightWindowHandle.centerYAnchor)
+        ])
         plus.symbolConfiguration = .init(pointSize: 13, weight: .regular)
         plus.target = self
         plus.action = #selector(addTab)
@@ -269,6 +280,16 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
             editor.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
             editor.bottomAnchor.constraint(equalTo: surface.bottomAnchor)
         ])
+    }
+
+    func beganOpening() {
+        openCount += 1
+        fileProgress.startAnimation(nil)
+    }
+
+    func endedOpening() {
+        openCount -= 1
+        if openCount == 0 { fileProgress.stopAnimation(nil) }
     }
 
     func apply(_ theme: EditorTheme, palette: EditorPalette) {

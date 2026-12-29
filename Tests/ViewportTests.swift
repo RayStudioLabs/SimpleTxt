@@ -1,6 +1,5 @@
 import AppKit
 
-@main
 @MainActor
 enum ViewportTests {
     static func main() throws {
@@ -34,6 +33,10 @@ enum ViewportTests {
             clip.scroll(to: NSPoint(x: 0, y: y))
             pane.scrollView.reflectScrolledClipView(clip)
         }
+        func checkCoverage() {
+            precondition(view.frame.minY <= clip.bounds.minY + 1 && view.frame.maxY >= clip.bounds.maxY - 1,
+                         "Blank page at \(viewport.range), clip \(clip.bounds), page \(view.frame)")
+        }
 
         func traverse(_ increment: CGFloat, steps: Int) throws {
             var visits = 0
@@ -48,7 +51,7 @@ enum ViewportTests {
                     if offset.signum() != Int(increment).signum() || abs(offset) > 1800 {
                         fatalError("Scroll \(step) jumped \(before) -> \(after), \(range) => \(viewport.range)")
                     }
-                    precondition(view.visibleRect.height >= clip.bounds.height - 2)
+                    checkCoverage()
                     if range != viewport.range {
                         let expected = try viewport.snapshot.read(viewport.range)
                         precondition(expected.utf8.elementsEqual(view.string.utf8))
@@ -59,7 +62,6 @@ enum ViewportTests {
         }
 
         try show("a\nb\nc")
-        precondition(!viewport.isPaged)
         view.setSelectedRange(NSRange(location: 2, length: 1))
         view.insertText("中", replacementRange: unspecified)
         precondition(view.string == "a\n中\nc" && viewport.selection == NSRange(3..<3))
@@ -67,9 +69,49 @@ enum ViewportTests {
         precondition(NSApp.sendAction(menu.action!, to: view, from: menu))
         precondition(view.string == "a\nb\nc")
         print("Native small editor undo validated")
+        try show("")
+        pane.history.removeAllActions()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        precondition(board.setString(String(repeating: "Tab\n", count: 90_000), forType: .string))
+        precondition(pane.paste(from: board))
+        precondition(view.validateUserInterfaceItem(menu))
+        precondition(NSApp.sendAction(menu.action!, to: view, from: menu))
+        precondition(document.snapshot!.length == 0)
+        print("Immediate Undo via menu validated")
         let numbered = (0..<100_000).map { "row \($0) 汉字🌲\n" }.joined()
         try show(numbered)
         precondition(viewport.isPaged)
+        let pos = try viewport.snapshot.offset(ofLine: 12) + 1
+        for command in [#selector(NSResponder.deleteBackward(_:)), #selector(NSResponder.deleteForward(_:)),
+                        #selector(NSResponder.moveRight(_:))] {
+            pane.select(NSRange(pos..<pos), reveal: pos)
+            scroll(80_000)
+            precondition(!viewport.containsSelection)
+            view.doCommand(by: command)
+            if command == #selector(NSResponder.moveRight(_:)) {
+                precondition(viewport.selection.location == pos + 1)
+            } else {
+                let index = command == #selector(NSResponder.deleteBackward(_:)) ? pos - 1 : pos
+                let expected = (numbered as NSString).replacingCharacters(in: NSRange(index..<index+1), with: "")
+                let changed = try viewport.snapshot.read(NSRange(0..<viewport.snapshot.length))
+                precondition(expected == changed)
+                view.undo(nil)
+            }
+        }
+        print("Offscreen caret backspace, delete and right arrow passed")
+        let edge = NSMaxRange(viewport.range) - 1
+        pane.select(NSRange(edge..<edge), reveal: edge)
+        checkCoverage()
+        let local = viewport.range
+        pane.select(NSRange(location: local.location, length: local.length - 1))
+        view.deleteBackward(nil)
+        checkCoverage()
+        precondition(viewport.range.length > 100)
+        view.undo(nil)
+        checkCoverage()
+        scroll(0)
         try traverse(85, steps: 550)
         try traverse(-85, steps: 400)
         let before = atCenter()
@@ -108,6 +150,23 @@ enum ViewportTests {
         view.doCommand(by: #selector(NSResponder.moveLeftAndModifySelection(_:)))
         precondition(viewport.selection.length == selected.length - 1)
         try show(String(repeating: "abcdefghij", count: 200_000))
+        let middle = 1_000_000
+        for command in [#selector(NSResponder.moveWordLeft(_:)), #selector(NSResponder.moveWordRight(_:)),
+                        #selector(NSResponder.moveToBeginningOfParagraph(_:)), #selector(NSResponder.moveToEndOfParagraph(_:)),
+                        #selector(NSResponder.deleteToBeginningOfParagraph(_:)), #selector(NSResponder.deleteToEndOfParagraph(_:))] {
+            pane.select(NSRange(middle..<middle), reveal: middle)
+            view.doCommand(by: command)
+            let name = NSStringFromSelector(command)
+            if name.hasPrefix("delete") {
+                precondition(viewport.snapshot.length == middle)
+                view.undo(nil)
+            } else {
+                let forward = name.contains("Right") || name.contains("End")
+                precondition(viewport.selection.location == (forward ? 2_000_000 : 0), name)
+            }
+        }
+        print("Commands span a 2,000,000-character word and paragraph")
+        scroll(0)
         try traverse(85, steps: 300)
         try traverse(-85, steps: 210)
         for size in [NSSize(width: 2800, height: 1600), NSSize(width: 390, height: 280)] {
@@ -119,6 +178,10 @@ enum ViewportTests {
             precondition(last < NSMaxRange(viewport.range))
             precondition(last > 0)
         }
+        view.selectAll(nil)
+        view.insertText(String(repeating: "\n", count: 12_000), replacementRange: unspecified)
+        precondition(viewport.snapshot.lineCount == 12_001)
+        precondition(viewport.range.length < 500)
         print("Viewport OK")
     }
 }

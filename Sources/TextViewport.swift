@@ -239,13 +239,14 @@ final class TextViewport: NSObject {
         selection = selected
         anchor = newAnchor ?? selected.location
         if let target, isPaged {
-            if target < range.location || target > NSMaxRange(range) {
+            let y = lineTop(target)
+            let space = clip.bounds.height * 0.6 + 32
+            if target < range.location || target > NSMaxRange(range)
+                || (range.location > 0 && y < space)
+                || (NSMaxRange(range) < snapshot.length && measuredHeight - y < space) {
                 try reload(around: target, distance: target == 0 ? 16 : clip.bounds.height * 0.45)
-            } else {
-                let y = textView.frame.minY + lineTop(target)
-                if y < clip.bounds.minY || y + lineHeight > clip.bounds.maxY {
-                    scroll(to: y - clip.bounds.height * 0.45)
-                }
+            } else if textView.frame.minY + y < clip.bounds.minY || textView.frame.minY + y + lineHeight > clip.bounds.maxY {
+                scroll(to: textView.frame.minY + y - clip.bounds.height * 0.45)
             }
         }
         projectSelection()
@@ -297,6 +298,12 @@ final class TextViewport: NSObject {
             updating = true
             defer { updating = false }
             try measure()
+            let top = textView.frame.minY
+            if (range.location > 0 && top + 16 > clip.bounds.minY)
+                || (NSMaxRange(range) < snapshot.length && top + measuredHeight - 16 < clip.bounds.maxY) {
+                let distance = top + lineTop(head) - clip.bounds.minY
+                try reload(around: head, distance: min(max(16, distance), clip.bounds.height * 0.85))
+            }
         }
     }
 }

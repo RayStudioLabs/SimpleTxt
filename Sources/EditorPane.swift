@@ -2,6 +2,9 @@ import AppKit
 
 @MainActor
 final class EditorPane: NSObject, NSTextViewDelegate, @preconcurrency NSTextStorageDelegate, PagedFindClient {
+    // Even a string of only newlines must be intercepted before TextKit lays
+    // it out. This applies to services and drag/drop as well as normal paste.
+    static let directInputLimit = 2_999
     let viewport = TextViewport()
     var scrollView: NSScrollView { viewport.scrollView }
     var textView: EditorTextView { viewport.textView }
@@ -131,8 +134,16 @@ final class EditorPane: NSObject, NSTextViewDelegate, @preconcurrency NSTextStor
         if group { history.endUndoGrouping() }
     }
 
+    private var hasPendingEdit: Bool { insertion != nil || compositionChanged || finder?.replacing == true }
+    var canUndo: Bool { hasPendingEdit || history.canUndo }
+    var canRedo: Bool { !hasPendingEdit && history.canRedo }
+
     func undo() {
+        let pendingRevision = hasPendingEdit ? document.revision : nil
         finishPendingEdits()
+        // A failed paste or a replacement with no matches must not undo
+        // the previous, unrelated edit.
+        if pendingRevision == document.revision { return }
         if history.canUndo { history.undo() }
     }
 
@@ -172,7 +183,7 @@ final class EditorPane: NSObject, NSTextViewDelegate, @preconcurrency NSTextStor
     private func insert(in range: NSRange, build: @escaping () throws -> TextSnapshot) {
         let revision = document.revision
         showProgress()
-        insertion = BackgroundJob(on: DocumentQueues.reads, run: { Result { try build() } }) { [weak self] result in
+        insertion = BackgroundJob(on: DocumentQueues.insertions, run: { Result { try build() } }) { [weak self] result in
             guard let self else { return }
             self.insertion = nil
             self.stopLoading()
@@ -234,7 +245,7 @@ final class EditorPane: NSObject, NSTextViewDelegate, @preconcurrency NSTextStor
         guard document.snapshot != nil else { return false }
         let global = NSRange(location: viewport.range.location + affected.location, length: affected.length)
         let replacement = string as NSString
-        if !viewport.containsSelection || replacement.length >= 32_768 {
+        if !viewport.containsSelection || replacement.length >= Self.directInputLimit {
             replace(viewport.containsSelection ? global : viewport.selection, with: replacement)
             return false
         }

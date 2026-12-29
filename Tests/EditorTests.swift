@@ -1,6 +1,5 @@
 import AppKit
 
-@main
 @MainActor
 enum EditorTests {
     static func main() throws {

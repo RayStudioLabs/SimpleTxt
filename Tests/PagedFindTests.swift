@@ -31,7 +31,6 @@ private final class Client: PagedFindClient {
     func reportFindError(_ error: Error) { fatalError("Unexpected error \(error)") }
 }
 
-@main
 enum PagedFindTests {
     @MainActor static func main() throws {
         if CommandLine.arguments.contains("--stress") {

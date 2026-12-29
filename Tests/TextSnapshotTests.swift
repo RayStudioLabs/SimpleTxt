@@ -1,6 +1,5 @@
 import Foundation
 
-@main
 struct TextSnapshotTests {
     static func main() throws {
         if CommandLine.arguments.contains("--stress") {
@@ -239,7 +238,7 @@ struct TextSnapshotTests {
     }
 
     // Run in a child process under a 16 KiB file limit:
-    // /bin/bash -c 'trap "" XFSZ; ulimit -f 16; exec build/TextSnapshotTests --limited-file'
+    // /bin/bash -c 'trap "" XFSZ; ulimit -f 16; exec build/long-document/SimpleTxtTests snapshot --limited-file'
     static func limitedFile() throws {
         let value = String(repeating: "abc", count: 1_024)
         let original = try TextSnapshot(value as NSString)

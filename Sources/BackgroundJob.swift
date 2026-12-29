@@ -47,4 +47,12 @@ enum DocumentQueues {
         queue.qualityOfService = .userInitiated
         return queue
     }()
+
+    // Committing a paste must never queue behind unrelated file opens.
+    static let insertions: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 2
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
 }
