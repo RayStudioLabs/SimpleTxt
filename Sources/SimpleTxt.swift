@@ -919,7 +919,7 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let file = makeMenu("file")
         add(file, "newFile", #selector(newTabCommand), "n", target: self)
         add(file, "newTab", #selector(newTabCommand), "t", target: self)
-        add(file, "newWindow", #selector(newWindow), "n", modifiers: [.command, .shift], target: self)
+        add(file, "newWindow", #selector(newWindow), "N", modifiers: [.command, .shift], target: self)
         add(file, "open", #selector(openPanel(_:)), "o", target: self)
         let recent = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         recent.submenu = recentMenu

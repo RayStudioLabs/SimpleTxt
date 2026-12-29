@@ -199,7 +199,7 @@ enum SessionTests {
         }
         let newFile = command("n")
         let newTab = command("t")
-        let newWindow = command("n", modifiers: [.command, .shift])
+        let newWindow = command("N", modifiers: [.command, .shift])
         let languageItems = items.compactMap(\.submenu).flatMap(\.items)
         for language in InterfaceLanguage.allCases {
             send(languageItems.first { $0.representedObject as? String == language.rawValue }!)
@@ -209,14 +209,21 @@ enum SessionTests {
 
         let first = created[0]
         let window = first.window!
+        func press(_ key: String, code: UInt16, modifiers: NSEvent.ModifierFlags = .command) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                                         timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                         characters: key, charactersIgnoringModifiers: key,
+                                         isARepeat: false, keyCode: code)!
+            precondition(NSApp.mainMenu!.performKeyEquivalent(with: event), "No menu action for " + key)
+        }
         let original = first.session.selection!
         let pane = editor.pane(for: original)
         pane.textView.insertText("保留原稿", replacementRange: NSRange(location: NSNotFound, length: 0))
-        send(newFile)
+        press("n", code: 45)
         let blank = first.session.selection!
         precondition(blank !== original && blank.fileURL == nil && blank.snapshot?.length == 0)
         precondition(editor.pane(for: blank).textView.window === window)
-        send(newTab)
+        press("t", code: 17)
         let plus = window.contentView!.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
             .first { $0.action == NSSelectorFromString("addTab") }!
         precondition(NSApp.sendAction(plus.action!, to: plus.target, from: plus))
@@ -224,7 +231,7 @@ enum SessionTests {
         precondition(first.session.selection === first.session.tabs.last && first.session.tabs.first === original)
         precondition(pane.textView.string == "保留原稿")
 
-        send(newWindow)
+        press("N", code: 45, modifiers: [.command, .shift])
         precondition(created.count == 2 && created[1].session.tabs.count == 1)
         let second = created[1]
         // Offscreen windows never become key, so replay their focus callbacks.
