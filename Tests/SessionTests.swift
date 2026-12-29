@@ -51,6 +51,23 @@ enum SessionTests {
         let editor = openApp()
         let controller = editor.activeWindow!
         let draft = controller.session.selection!
+        let raced = root.appendingPathComponent("竞争.txt")
+        for external in ["created", "replaced"] {
+            var detail: String?
+            editor.onTestAlert = { _, message in detail = message }
+            do {
+                DocumentQueues.saves.isSuspended = true
+                defer { DocumentQueues.saves.isSuspended = false }
+                try editor.saveAs(draft, to: raced, in: controller.window)
+                try Data(external.utf8).write(to: raced, options: .atomic)
+            }
+            wait("Save As conflict") { detail != nil || draft.fileURL != nil }
+            editor.onTestAlert = nil
+            let observed = try Data(contentsOf: raced)
+            precondition(detail == editor.language.describe(DocumentError.changedOnDisk))
+            precondition(draft.fileURL == nil && observed == Data(external.utf8))
+        }
+        print("Save As kept external files created or replaced while the write was queued")
         editor.application(app, open: [a, b, a])
         do {
             try editor.saveAs(draft, to: a, in: controller.window)

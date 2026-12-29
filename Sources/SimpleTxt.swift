@@ -663,7 +663,9 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    func saveAs(_ document: TextDocument, to url: URL, in window: NSWindow?) throws {
+    func saveAs(_ document: TextDocument, to selectedURL: URL, in window: NSWindow?) throws {
+        let target = try SaveDestination(selectedURL)
+        let url = target.url
         prepareForSave(document)
         let openTabs = workspace.windows.flatMap(\.tabs)
         let unsavedClosedTabs = workspace.closedTabs.filter(\.needsFileSave)
@@ -674,7 +676,7 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard document.snapshot != nil else { throw CocoaError(.fileReadCorruptFile) }
         let copy = TextDocument(copying: document)
         savingAs = BackgroundJob(on: DocumentQueues.saves, run: {
-            Result { try copy.save(to: url) }
+            Result { try copy.save(as: target) }
         }) { [weak self, weak window] result in
             guard let self else { return }
             self.savingAs = nil
@@ -801,7 +803,15 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
+#if SIMPLETXT_TESTS
+    var onTestAlert: ((String, String) -> Void)?
+#endif
+
     private func alert(_ title: String, detail: String = "", in window: NSWindow? = nil) {
+#if SIMPLETXT_TESTS
+        guard let onTestAlert else { preconditionFailure("Unexpected alert: \(title) \(detail)") }
+        onTestAlert(title, detail)
+#else
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
@@ -811,6 +821,7 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         } else {
             alert.runModal()
         }
+#endif
     }
 
     @objc private func selectTheme(_ item: NSMenuItem) {

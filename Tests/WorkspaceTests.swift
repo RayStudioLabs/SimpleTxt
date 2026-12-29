@@ -89,6 +89,7 @@ enum WorkspaceTests {
         try recovered.loadDraft(in: store)
         try compare(recovered, draftText + "2")
         print("Three interrupted manifest writes rolled back without leaking recovery files.")
+        try protectReplacedBodies(in: root)
 
         let other = Data("external change".utf8)
         try other.write(to: url)
@@ -103,7 +104,7 @@ enum WorkspaceTests {
         precondition(issue == nil)
         try compare(dirty, input)
         let copy = root.appendingPathComponent("copy.txt")
-        try dirty.save(to: copy)
+        try dirty.save(as: SaveDestination(copy))
         let saved = try Data(contentsOf: copy)
         precondition(saved == Data(input.utf8))
         let clean = WorkspaceState(windows: [WindowSession(document: dirty)])
@@ -160,6 +161,37 @@ enum WorkspaceTests {
             try compare(loaded, prefix + suffix + prefix + suffix)
         }
         print("Legacy JSON split escapes, surrogate pairs and embedded keys passed")
+    }
+
+    private static func protectReplacedBodies(in root: URL) throws {
+        let manager = FileManager.default
+        let store = WorkspaceStore(file: root.appendingPathComponent("cleanup.json"))
+        let folder = root.appendingPathComponent("cleanup.documents")
+        let doc = TextDocument(untitledNumber: 1)
+        let text = String(repeating: "页面", count: 10_000)
+        doc.edit(try TextSnapshot(text as NSString))
+        let state = WorkspaceState(windows: [WindowSession(document: doc)])
+        try store.save(state)
+        let first = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first!
+        try manager.removeItem(at: first)
+        try manager.createDirectory(at: first, withIntermediateDirectories: false)
+        let child = first.appendingPathComponent("external.txt")
+        let data = Data("external".utf8)
+        try data.write(to: child)
+        try store.save(state)
+        let contents = try Data(contentsOf: child)
+        precondition(contents == data)
+        let second = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent != first.lastPathComponent }!
+        try data.write(to: second, options: .atomic)
+        _ = try store.load()
+        try store.save(state)
+        let replaced = try Data(contentsOf: second)
+        precondition(replaced == data)
+        let restored = try store.load().documents[0]
+        try restored.loadDraft(in: store)
+        try compare(restored, text)
+        print("Recovery cleanup preserved external directories and replacement files.")
     }
 
     static func compare(_ doc: TextDocument, _ expected: String) throws {

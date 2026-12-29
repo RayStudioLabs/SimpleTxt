@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 
 enum DocumentError: Error {
     case unsupportedEncoding
@@ -26,6 +27,12 @@ private struct BodyReference: Codable {
     func isCurrent(in store: WorkspaceStore) -> Bool {
         (try? TextEncoding.Version(of: store.bodyURL(id))) == version
     }
+
+    func retire(in store: WorkspaceStore) {
+        // Only unlink our own regular file. Never recursively remove a folder
+        // someone put at this path, even if it appeared after the version check.
+        if isCurrent(in: store) { _ = unlink(store.bodyURL(id).path) }
+    }
 }
 
 final class TextDocument: Codable {
@@ -40,7 +47,7 @@ final class TextDocument: Codable {
     private var diskHash: String?
     private(set) var needsFileSave = false
     private var text: String?
-    private var body: BodyReference?
+    fileprivate private(set) var body: BodyReference?
     private var legacyDraft: TextSnapshot?
     private(set) var snapshot: TextSnapshot?
     private(set) var revision: UInt64 = 0
@@ -193,14 +200,14 @@ final class TextDocument: Codable {
         needsFileSave = false
     }
 
-    func save(to url: URL) throws {
-        let destination = url.standardizedFileURL.resolvingSymlinksInPath()
+    func save(as target: SaveDestination) throws {
+        let destination = target.url
         if refersTo(destination) {
             try writeToCurrentFile()
             return
         }
         guard let snapshot else { throw CocoaError(.fileReadCorruptFile) }
-        let hash = try TextEncoding.utf8.write(to: destination, checking: nil) { append in
+        let hash = try TextEncoding.utf8.write(to: destination, checking: nil, authorized: target) { append in
             try snapshot.forEachChunk(append)
         }
         fileURL = destination
@@ -217,8 +224,6 @@ final class TextDocument: Codable {
         diskHash = saved.diskHash
         needsFileSave = revision != saved.revision
     }
-
-    fileprivate var bodyID: UUID? { body?.id }
 
     fileprivate func importLegacyDraft(_ values: inout [String: TextSnapshot]) {
         guard let text, let draft = values.removeValue(forKey: text) else { return }
@@ -251,12 +256,7 @@ final class TextDocument: Codable {
             let hash = try TextEncoding.utf8BOM.write(to: store.bodyURL(key), checking: nil) { append in
                 try snapshot.forEachChunk(append)
             }
-            do {
-                body = try BodyReference(id: key, hash: hash, version: TextEncoding.Version(of: store.bodyURL(key)))
-            } catch {
-                try? FileManager.default.removeItem(at: store.bodyURL(key))
-                throw error
-            }
+            body = try BodyReference(id: key, hash: hash, version: TextEncoding.Version(of: store.bodyURL(key)))
             text = nil
         }
     }
@@ -334,7 +334,7 @@ final class WorkspaceStore {
     let file: URL
     private let legacyFile: URL?
     private let directory: URL
-    private var committed = Set<UUID>()
+    private var committed: [BodyReference] = []
 
     init(file: URL? = nil, legacyFile: URL? = nil) {
         if let file {
@@ -378,7 +378,7 @@ final class WorkspaceStore {
         } else {
             state = try JSONDecoder().decode(WorkspaceState.self, from: Data(contentsOf: url))
         }
-        committed = Set(state.documents.compactMap(\.bodyID))
+        committed = state.documents.compactMap(\.body)
         return state
     }
 
@@ -387,22 +387,23 @@ final class WorkspaceStore {
         try manager.createDirectory(at: directory, withIntermediateDirectories: true,
                                     attributes: [.posixPermissions: 0o700])
         let documents = state.documents
-        let prior = Set(documents.compactMap(\.bodyID))
+        let prior = Set(documents.compactMap(\.body?.id))
         do {
             for document in documents { try document.prepareBody(in: self) }
             try JSONEncoder().encode(state).write(to: file, options: .atomic)
         } catch {
             for document in documents {
-                guard let id = document.bodyID, !prior.contains(id) else { continue }
-                try? manager.removeItem(at: bodyURL(id))
+                guard let body = document.body, !prior.contains(body.id) else { continue }
+                body.retire(in: self)
                 document.discardPreparedBody()
             }
             throw error
         }
         // Reclaim only bodies that belonged to the previous successful
         // checkpoint. Never sweep unrecognized files or archived manifests.
-        let live = Set(documents.compactMap(\.bodyID))
-        for id in committed.subtracting(live) { try? manager.removeItem(at: bodyURL(id)) }
+        let live = documents.compactMap(\.body)
+        let retained = Set(live.map(\.id))
+        for body in committed where !retained.contains(body.id) { body.retire(in: self) }
         committed = live
     }
 

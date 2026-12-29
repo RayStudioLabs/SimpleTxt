@@ -2,6 +2,18 @@ import Foundation
 import CoreFoundation
 import CryptoKit
 
+// The user's approval applies to the file they selected, including the case
+// where it did not exist yet. Capture it before any pending edit or save waits.
+struct SaveDestination {
+    let url: URL
+    let version: TextEncoding.Version?
+
+    init(_ url: URL) throws {
+        self.url = url.standardizedFileURL.resolvingSymlinksInPath()
+        version = try TextEncoding.Version.current(self.url)
+    }
+}
+
 enum TextEncoding: String, Codable {
     case utf8, utf8BOM, utf16LE, utf16BE, utf32LE, utf32BE, gb18030, windows1252
 
@@ -228,13 +240,16 @@ enum TextEncoding: String, Codable {
     }
 
     /// Stage on the destination volume, verify the *current* file after production, then
-    /// replace atomically with the original metadata. A nil hash is an explicit Save As.
+    /// replace atomically with the original metadata.
     func write(
-        to url: URL, checking expectedHash: String?,
+        to url: URL, checking expectedHash: String?, authorized target: SaveDestination? = nil,
         produce: (_ append: (String) throws -> Void) throws -> Void
     ) throws -> String {
         let manager = FileManager.default
         let original = try Version.current(url)
+        if let target, target.url != url || original != target.version {
+            throw DocumentError.changedOnDisk
+        }
         if expectedHash != nil && original == nil {
             throw DocumentError.changedOnDisk
         }
