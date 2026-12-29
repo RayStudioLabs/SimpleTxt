@@ -55,3 +55,12 @@
 "workspaceSaveUnavailable" = "ワークスペースを保存できませんでした";
 "workspaceUnreadable" = "ワークスペースファイルを読み込めませんでした。自動保存は利用できません。";
 "workspaceUpdateFailed" = "ワークスペースを更新できませんでした。\n%@";
+"findPrevious" = "前を検索";
+"findNext" = "次を検索";
+"findMatchCase" = "大文字と小文字を区別";
+"findClose" = "検索バーを閉じる";
+"replace" = "置換";
+"replaceAll" = "すべて置換";
+"replaceWith" = "置換後の文字列…";
+"findNone" = "一致なし";
+"findReplaced" = "%@ 件を置換";

@@ -55,3 +55,12 @@
 "workspaceSaveUnavailable" = "작업 공간을 저장할 수 없음";
 "workspaceUnreadable" = "작업 공간 파일을 읽을 수 없어 자동 저장을 사용할 수 없습니다.";
 "workspaceUpdateFailed" = "작업 공간을 업데이트할 수 없습니다.\n%@";
+"findPrevious" = "이전 항목";
+"findNext" = "다음 항목";
+"findMatchCase" = "대소문자 구분";
+"findClose" = "찾기 막대 닫기";
+"replace" = "대치";
+"replaceAll" = "모두 대치";
+"replaceWith" = "대치할 내용…";
+"findNone" = "일치 항목 없음";
+"findReplaced" = "%@개 대치됨";
