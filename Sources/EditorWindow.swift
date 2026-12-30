@@ -1,20 +1,27 @@
 import AppKit
 
-private let tabType = NSPasteboard.PasteboardType("local.simpletxt.editor.tab")
-
 private final class DraggableWindow: NSWindow {
 #if SIMPLETXT_TESTS
     override func makeKeyAndOrderFront(_ sender: Any?) {
         contentView?.layoutSubtreeIfNeeded()
     }
 #endif
-    var onTitleDrag: ((NSPoint?, Bool) -> Void)?
+    var onDrag: ((UUID?, NSPoint?, Bool) -> Void)?
     var canDragAt: ((NSPoint) -> Bool)?
     var tabControlAt: ((NSPoint) -> NSView?)?
     var selectTabAt: ((Int) -> Bool)?
-    private var drag: (location: NSPoint, origin: NSPoint)?
-    private weak var pressedTab: DocumentTab?
+    // Track both gestures here. The transparent title bar can swallow native
+    // drop events, and the original tab view can be replaced during a reload.
+    private var drag: (location: NSPoint, origin: NSPoint, tab: UUID?)?
     private var didDrag = false
+
+    func cancelDrag() {
+        guard let drag else { return }
+        self.drag = nil
+        guard didDrag else { return }
+        if drag.tab == nil { setFrameOrigin(drag.origin) }
+        onDrag?(drag.tab, nil, true)
+    }
 
     override func sendEvent(_ event: NSEvent) {
         // The transparent title bar can intercept the tab's native tooltip.
@@ -37,11 +44,14 @@ private final class DraggableWindow: NSWindow {
 
         switch event.type {
         case .leftMouseDown where attachedSheet == nil:
-            pressedTab = nil
+            cancelDrag()
             let point = event.locationInWindow
             if let control = tabControlAt?(point) {
                 makeKeyAndOrderFront(nil)
-                pressedTab = control as? DocumentTab
+                if let tab = control as? DocumentTab {
+                    drag = (convertPoint(toScreen: point), frame.origin, tab.document.id)
+                    didDrag = false
+                }
                 control.mouseDown(with: event)
                 return
             }
@@ -53,34 +63,24 @@ private final class DraggableWindow: NSWindow {
                 return
             }
             makeKeyAndOrderFront(nil)
-            drag = (convertPoint(toScreen: event.locationInWindow), frame.origin)
+            drag = (convertPoint(toScreen: point), frame.origin, nil)
             didDrag = false
         case .leftMouseDragged:
-            if let pressedTab {
-                pressedTab.mouseDragged(with: event)
-                return
-            }
             guard let drag else { return super.sendEvent(event) }
+            guard attachedSheet == nil else { cancelDrag(); return }
             let location = convertPoint(toScreen: event.locationInWindow)
             let dx = location.x - drag.location.x
             let dy = location.y - drag.location.y
             guard didDrag || hypot(dx, dy) >= 5 else { return }
             didDrag = true
-            setFrameOrigin(NSPoint(x: drag.origin.x + dx, y: drag.origin.y + dy))
-            onTitleDrag?(location, false)
+            if drag.tab == nil { setFrameOrigin(NSPoint(x: drag.origin.x + dx, y: drag.origin.y + dy)) }
+            onDrag?(drag.tab, location, false)
         case .leftMouseUp:
-            if let tab = pressedTab {
-                pressedTab = nil
-                tab.mouseUp(with: event)
-                return
-            }
-            guard drag != nil else { return super.sendEvent(event) }
-            drag = nil
-            if didDrag { onTitleDrag?(convertPoint(toScreen: event.locationInWindow), true) }
+            guard let drag else { return super.sendEvent(event) }
+            self.drag = nil
+            if didDrag { onDrag?(drag.tab, convertPoint(toScreen: event.locationInWindow), true) }
         case .keyDown where event.keyCode == 53 && drag != nil:
-            if let drag { setFrameOrigin(drag.origin) }
-            drag = nil
-            onTitleDrag?(nil, true)
+            cancelDrag()
         default:
             super.sendEvent(event)
         }
@@ -116,14 +116,36 @@ private final class TabScrollView: NSScrollView {
     }
 }
 
+private final class TabInsertionMarker: NSView {
+    var color: NSColor = .controlAccentColor {
+        didSet { needsDisplay = true }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        color.setFill()
+        let x = bounds.midX
+        NSRect(x: x - 1, y: 0, width: 2, height: bounds.height).fill()
+        for edge in [bounds.minY, bounds.maxY] {
+            let arrow = NSBezierPath()
+            arrow.move(to: NSPoint(x: bounds.minX, y: edge))
+            arrow.line(to: NSPoint(x: bounds.maxX, y: edge))
+            arrow.line(to: NSPoint(x: x, y: edge + (edge == bounds.minY ? 4 : -4)))
+            arrow.close()
+            arrow.fill()
+        }
+    }
+}
+
 // AppKit screen coordinates increase upward. Flip each axis independently.
-private func tabTipFrame(at pointer: NSPoint, size: NSSize, in area: NSRect) -> NSRect {
+private func tabTipFrame(at pointer: NSPoint, size: NSSize, in area: NSRect, offset: CGFloat? = nil) -> NSRect {
     let width = min(size.width, area.width)
     let height = min(size.height, area.height)
     let right = pointer.x + 12
-    let below = pointer.y - 18 - height
+    let below = pointer.y - (offset ?? 18) - height
     let x = right + width <= area.maxX ? right : pointer.x - 12 - width
-    let y = below >= area.minY ? below : pointer.y + 12
+    let y = below >= area.minY ? below : pointer.y + (offset ?? 12)
     return NSRect(x: min(max(x, area.minX), area.maxX - width),
                   y: min(max(y, area.minY), area.maxY - height),
                   width: width, height: height)
@@ -141,6 +163,11 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
     private let tabScroll = TabScrollView()
     private let tabList = NSView()
     private let tabBar = NSView()
+    private let marker = TabInsertionMarker()
+    private var mergePanel: NSPanel?
+    private var dragLabel: NSPanel?
+    private var edgeScroll: Timer?
+    private var drop: (id: UUID?, point: NSPoint, initialX: CGFloat, direction: CGFloat)?
     private let barDivider = NSView()
     private let plus = NSButton()
     private let windowHandle = NSView()
@@ -154,7 +181,11 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
     private var tipTimer: Timer?
     private let tabTip = NSTextField(wrappingLabelWithString: "")
     private var tipArea: NSRect?
-    private lazy var tipPanel: NSPanel = {
+    private lazy var tipPanel = Self.overlay(tabTip)
+    private var pane: EditorPane?
+    private var displayedID: UUID?
+
+    private static func overlay(_ view: NSView) -> NSPanel {
         let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: true)
         panel.ignoresMouseEvents = true
@@ -162,11 +193,9 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
         panel.collectionBehavior = [.transient, .fullScreenAuxiliary]
         panel.level = .popUpMenu
         panel.hasShadow = true
-        panel.contentView = tabTip
+        panel.contentView = view
         return panel
-    }()
-    private var pane: EditorPane?
-    private var displayedID: UUID?
+    }
 
     var language: InterfaceLanguage { appController?.language ?? .english }
 
@@ -192,9 +221,9 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
             app.select(self.session.tabs[index], in: self)
             return true
         }
-        window.onTitleDrag = { [weak self] point, ended in
+        window.onDrag = { [weak self] tab, point, ended in
             guard let self else { return }
-            self.appController?.dragWindow(self, to: point, ended: ended)
+            self.appController?.drag(self, tab: tab, to: point, ended: ended)
         }
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
@@ -232,6 +261,9 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
         tabScroll.scrollerStyle = .overlay
         tabScroll.autohidesScrollers = true
         tabScroll.verticalScrollElasticity = .none
+        tabScroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshDrop),
+            name: NSView.boundsDidChangeNotification, object: tabScroll.contentView)
 
         tabBar.wantsLayer = true
         barDivider.wantsLayer = true
@@ -297,7 +329,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
         window?.appearance = theme.appearance
         window?.backgroundColor = palette.chrome
         surface.layer?.backgroundColor = palette.chrome.cgColor
-        tabBar.layer?.borderColor = palette.accent.cgColor
+        marker.color = palette.accent
         barDivider.layer?.backgroundColor = palette.divider.cgColor
         plus.contentTintColor = palette.foreground
         refreshTabs()
@@ -370,6 +402,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
         if let selected = tabs.first(where: { $0.document.id == selectedID }) {
             _ = tabList.scrollToVisible(selected.frame)
         }
+        refreshDrop()
     }
 
     func removeEditor() {
@@ -461,23 +494,160 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
         return tabBar.bounds.contains(point)
     }
 
-    func insertionIndex(at pointInWindow: NSPoint) -> Int {
-        let clip = tabScroll.contentView
-        guard clip.bounds.contains(clip.convert(pointInWindow, from: nil)) else { return tabs.count }
-        let point = tabList.convert(pointInWindow, from: nil)
-        return tabs.firstIndex { point.x < $0.frame.midX } ?? tabs.count
+    // Slots are between the original tabs. Removing the dragged tab first
+    // shifts later slots one place to the left. Its two neighbours are no-ops.
+    func destinationIndex(for id: UUID?, at slot: Int) -> Int? {
+        guard let id, let old = session.tabs.firstIndex(where: { $0.id == id }) else { return slot }
+        let result = slot > old ? slot - 1 : slot
+        return result == old ? nil : result
     }
 
-    func highlightDrop(_ active: Bool) { tabBar.layer?.borderWidth = active ? 2 : 0 }
+    func insertionIndex(at point: NSPoint) -> Int {
+        guard let window, isInTabBar(point) else { return tabs.count }
+        let x = tabList.convert(window.convertPoint(fromScreen: point), from: nil).x
+        let visible = tabScroll.documentVisibleRect
+        return tabs.firstIndex {
+            let frame = $0.frame
+            if frame.maxX <= visible.minX { return false }
+            return frame.minX >= visible.maxX || x < frame.intersection(visible).midX
+        } ?? tabs.count
+    }
 
-    func windowDidResignKey(_ notification: Notification) { hideTabTip() }
+    func previewDrop(for id: UUID?, at point: NSPoint) {
+        hideTabTip()
+        let previous = drop
+        drop = (id, point, previous?.initialX ?? tabScroll.contentView.bounds.minX, 0)
+        // Hovering the body previews an append. Return to the original tabs
+        // as soon as the pointer reaches the strip for a precise drop.
+        if !isInTabBar(point), let last = tabs.last {
+            _ = tabList.scrollToVisible(last.frame)
+        } else if let previous, !isInTabBar(previous.point) {
+            scrollTabs(to: previous.initialX)
+        }
+        refreshDrop()
+    }
+
+    // The strip can move under a stationary pointer (trackpad or edge scrolling).
+    @objc private func refreshDrop() {
+        guard let drop, let window else { return }
+        let onBar = isInTabBar(drop.point)
+        let x = tabList.convert(window.convertPoint(fromScreen: drop.point), from: nil).x
+        let visible = tabScroll.documentVisibleRect
+        var direction: CGFloat = 0
+        if onBar && x < visible.minX + 24 && visible.minX > 0 { direction = -1 }
+        if onBar && x > visible.maxX - 24 && visible.maxX < tabList.bounds.maxX { direction = 1 }
+        self.drop?.direction = direction
+        updateEdgeScroll(direction)
+
+        let slot = insertionIndex(at: drop.point)
+        guard destinationIndex(for: drop.id, at: slot) != nil else { marker.isHidden = true; return }
+        let boundary = slot < tabs.count ? tabs[slot].frame.minX : tabList.bounds.maxX
+        let center = tabList.convert(NSPoint(x: min(visible.maxX, max(visible.minX, boundary)),
+                                             y: visible.midY), to: tabBar)
+        let frame = NSRect(x: round(center.x) - 4, y: round(center.y) - 15, width: 8, height: 30)
+        showMarker(frame, aboveMovingWindow: drop.id == nil)
+    }
+
+    private func updateEdgeScroll(_ direction: CGFloat) {
+        if direction == 0 {
+            edgeScroll?.invalidate()
+            edgeScroll = nil
+        } else if edgeScroll == nil {
+            let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] timer in
+                guard let self, let drop = self.drop else { timer.invalidate(); return }
+                self.scrollTabs(to: self.tabScroll.contentView.bounds.minX + drop.direction * 12)
+            }
+            edgeScroll = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+    }
+
+    private func scrollTabs(to x: CGFloat) {
+        let clip = tabScroll.contentView
+        let limit = tabList.bounds.width - clip.bounds.width
+        clip.scroll(to: NSPoint(x: max(0, min(limit, x)), y: clip.bounds.minY))
+        tabScroll.reflectScrolledClipView(clip)
+    }
+
+    private func showMarker(_ frame: NSRect, aboveMovingWindow: Bool) {
+        marker.isHidden = false
+        if aboveMovingWindow, let window {
+            // During a whole-window merge the moving window covers the target.
+            // Keep just the marker above it, without taking focus or clicks.
+            if mergePanel == nil {
+                let panel = Self.overlay(marker)
+                panel.isOpaque = false
+                panel.backgroundColor = .clear
+                panel.hasShadow = false
+                mergePanel = panel
+            }
+            mergePanel?.setFrame(window.convertToScreen(tabBar.convert(frame, to: nil)), display: true)
+#if !SIMPLETXT_TESTS
+            if mergePanel?.isVisible == false { mergePanel?.orderFront(nil) }
+#endif
+        } else {
+            if marker.superview == nil { tabBar.addSubview(marker) }
+            marker.frame = frame
+        }
+    }
+
+    func clearDrop(restoreScroll: Bool = true) {
+        edgeScroll?.invalidate()
+        edgeScroll = nil
+        let initialX = drop?.initialX
+        drop = nil
+        if restoreScroll, let initialX { scrollTabs(to: initialX) }
+        marker.removeFromSuperview()
+        mergePanel?.orderOut(nil)
+        mergePanel = nil
+    }
+
+    func showDragLabel(_ document: TextDocument, at point: NSPoint) {
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? window?.screen else { return }
+        if dragLabel == nil {
+            let label = NSTextField(labelWithString: document.displayName(in: language))
+            label.font = .systemFont(ofSize: 12, weight: .semibold)
+            label.lineBreakMode = .byTruncatingMiddle
+            label.alignment = .center
+            label.textColor = palette.foreground
+            label.drawsBackground = true
+            label.backgroundColor = palette.chrome
+            label.isBordered = true
+            let panel = Self.overlay(label)
+            panel.appearance = window?.appearance
+            panel.setContentSize(NSSize(width: min(220, label.intrinsicContentSize.width + 26), height: 22))
+            dragLabel = panel
+            tabs.first { $0.document.id == document.id }?.alphaValue = 0.6
+        }
+        guard let dragLabel else { return }
+        let frame = tabTipFrame(at: point, size: dragLabel.frame.size, in: screen.visibleFrame, offset: 42)
+        dragLabel.setFrameOrigin(frame.origin)
+#if !SIMPLETXT_TESTS
+        if !dragLabel.isVisible { dragLabel.orderFront(nil) }
+#endif
+    }
+
+    func hideDragLabel() {
+        guard let dragLabel else { return }
+        dragLabel.orderOut(nil)
+        self.dragLabel = nil
+        tabs.forEach { $0.alphaValue = 1 }
+    }
+
+    private func endTracking() {
+        hideTabTip()
+        (window as? DraggableWindow)?.cancelDrag()
+        clearDrop()
+    }
+
+    func windowDidResignKey(_ notification: Notification) { endTracking() }
     func windowDidBecomeKey(_ notification: Notification) { appController?.didFocus(self) }
     func windowDidMove(_ notification: Notification) { hideTabTip(); appController?.updateFrame(self) }
     func windowDidResize(_ notification: Notification) {
         layoutTabs()
         appController?.updateFrame(self)
     }
-    func windowWillClose(_ notification: Notification) { hideTabTip(); appController?.didClose(self) }
+    func windowWillClose(_ notification: Notification) { endTracking(); appController?.didClose(self) }
 }
 
 private final class EditorSurface: NSView {
@@ -485,43 +655,15 @@ private final class EditorSurface: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        registerForDraggedTypes([tabType])
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow], owner: self))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func mouseExited(with event: NSEvent) { controller?.hideTabTip() }
-
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
-
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard id(from: sender) != nil, window?.attachedSheet == nil else { return [] }
-        controller?.highlightDrop(true)
-        return .move
-    }
-
-    override func draggingExited(_ sender: NSDraggingInfo?) { controller?.highlightDrop(false) }
-
-    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        id(from: sender) != nil && window?.attachedSheet == nil
-    }
-
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        controller?.highlightDrop(false)
-        guard let controller, let id = id(from: sender) else { return false }
-        let index = controller.insertionIndex(at: sender.draggingLocation)
-        return controller.appController?.moveTab(id, to: controller, at: index) == true
-    }
-
-    private func id(from sender: NSDraggingInfo) -> UUID? {
-        guard sender.draggingSource is DocumentTab,
-              let value = sender.draggingPasteboard.string(forType: tabType) else { return nil }
-        return UUID(uuidString: value)
-    }
 }
 
-private final class DocumentTab: NSView, NSDraggingSource {
+private final class DocumentTab: NSView {
     let document: TextDocument
     private weak var controller: EditorWindow?
     private let label = NSTextField(labelWithString: "")
@@ -529,7 +671,6 @@ private final class DocumentTab: NSView, NSDraggingSource {
     private let shortcut = NSTextField(labelWithString: "")
     private let closeButton = NSButton()
     private var selected = false
-    private var mouseStart: NSPoint?
     private var palette: EditorPalette
 
     init(document: TextDocument, controller: EditorWindow) {
@@ -627,56 +768,11 @@ private final class DocumentTab: NSView, NSDraggingSource {
         controller?.appController?.tabMenu(for: document.id)
     }
 
-    override func mouseDown(with event: NSEvent) {
-        mouseStart = event.locationInWindow
-        activate()
-    }
-
-    override func mouseUp(with event: NSEvent) { mouseStart = nil }
+    override func mouseDown(with event: NSEvent) { activate() }
 
     override func accessibilityPerformPress() -> Bool {
         activate()
         return true
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let start = mouseStart,
-              hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) >= 5
-        else { return }
-        mouseStart = nil
-
-        let item = NSPasteboardItem()
-        item.setString(document.id.uuidString, forType: tabType)
-        let draggingItem = NSDraggingItem(pasteboardWriter: item)
-        let size = NSSize(width: min(bounds.width, 220), height: bounds.height)
-        let image = NSImage(size: size, flipped: false) { [name = label.stringValue, palette] rect in
-            palette.background.setFill()
-            rect.fill()
-            palette.divider.setStroke()
-            NSBezierPath(rect: rect.insetBy(dx: 0.5, dy: 0.5)).stroke()
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineBreakMode = .byTruncatingMiddle
-            paragraph.alignment = .center
-            (name as NSString).draw(in: rect.insetBy(dx: 12, dy: 8), withAttributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-                .foregroundColor: palette.foreground, .paragraphStyle: paragraph
-            ])
-            return true
-        }
-        let pointer = convert(event.locationInWindow, from: nil)
-        let origin = max(0, min(pointer.x - size.width / 2, bounds.width - size.width))
-        draggingItem.setDraggingFrame(NSRect(origin: NSPoint(x: origin, y: 0), size: size), contents: image)
-        beginDraggingSession(with: [draggingItem], event: event, source: self)
-            .animatesToStartingPositionsOnCancelOrFail = false
-    }
-
-    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        context == .withinApplication ? .move : []
-    }
-
-    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        guard operation.isEmpty, NSEvent.pressedMouseButtons & 1 == 0 else { return }
-        controller?.appController?.finishTabDrag(document.id, at: NSEvent.mouseLocation)
     }
 
     @objc private func close() {

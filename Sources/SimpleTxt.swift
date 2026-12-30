@@ -58,7 +58,7 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let recentMenu = NSMenu()
     private var localizedMenuItems: [(item: NSMenuItem, key: String)] = []
 
-    private weak var mergeTarget: EditorWindow?
+    private weak var dropTarget: EditorWindow?
 
     init(store: WorkspaceStore = WorkspaceStore(), preferences: UserDefaults = .standard) {
         self.store = store
@@ -377,31 +377,15 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         windows.values.first { $0.session.tabs.contains { $0.id == id } }
     }
 
-    func moveTab(_ id: UUID, to target: EditorWindow, at index: Int) -> Bool {
-        guard let source = sourceOfTab(id),
-              let oldIndex = source.session.tabs.firstIndex(where: { $0.id == id })
-        else { return false }
-
-        let document = source.session.tabs[oldIndex]
-        let adjustedIndex = source === target && oldIndex < index ? index - 1 : index
+    private func moveTab(_ document: TextDocument, from source: EditorWindow, to target: EditorWindow, at index: Int) {
+        guard let adjustedIndex = target.destinationIndex(for: document.id, at: index) else { return }
         source.session.remove(document)
         if source !== target {
             if source.session.tabs.isEmpty { removeEmptyWindow(source) } else { source.reload() }
         }
-        target.session.tabs.insert(document, at: max(0, min(adjustedIndex, target.session.tabs.count)))
+        target.session.tabs.insert(document, at: adjustedIndex)
         select(document, in: target)
         target.window?.makeKeyAndOrderFront(nil)
-        return true
-    }
-
-    func finishTabDrag(_ id: UUID, at point: NSPoint) {
-        guard let source = sourceOfTab(id) else { return }
-        if let target = window(at: point, excluding: source), let window = target.window {
-            _ = moveTab(id, to: target, at: target.insertionIndex(at: window.convertPoint(fromScreen: point)))
-        } else if source.window?.frame.contains(point) == false,
-                  NSScreen.screens.contains(where: { $0.visibleFrame.contains(point) }) {
-            detach(id, from: source, near: point)
-        }
     }
 
     private func detach(_ id: UUID, from source: EditorWindow, near point: NSPoint? = nil) {
@@ -426,28 +410,62 @@ final class SimpleTxt: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func window(at point: NSPoint, excluding source: EditorWindow) -> EditorWindow? {
-        for window in NSApp.orderedWindows where window.isVisible && !window.isMiniaturized {
+#if SIMPLETXT_TESTS
+        // The test windows are never ordered onto the user's screen.
+        let candidates = windows.values.compactMap(\.window)
+#else
+        let candidates = NSApp.orderedWindows.filter { $0.isVisible && !$0.isMiniaturized }
+#endif
+        for window in candidates {
             guard let controller = window.windowController as? EditorWindow,
                   controller !== source, window.frame.contains(point) else { continue }
-            return window.attachedSheet == nil ? controller : nil
+            return controller
         }
         return nil
     }
 
-    func dragWindow(_ source: EditorWindow, to point: NSPoint?, ended: Bool) {
-        let candidate = point.flatMap { window(at: $0, excluding: source) }
-        let destination = point.flatMap { candidate?.isInTabBar($0) == true ? candidate : nil }
-        if destination !== mergeTarget || ended {
-            mergeTarget?.highlightDrop(false)
-            mergeTarget = ended ? nil : destination
-            mergeTarget?.highlightDrop(true)
+    // A nil tab means a whole-window drag; a nil point cancels the gesture.
+    func drag(_ source: EditorWindow, tab id: UUID?, to point: NSPoint?, ended: Bool) {
+        let document = id.flatMap { id in source.session.tabs.first { $0.id == id } }
+        guard let point, source.window?.attachedSheet == nil, id == nil || document != nil else {
+            source.hideDragLabel()
+            dropTarget?.clearDrop()
+            dropTarget = nil
+            return
         }
-        if ended, let destination, let point { merge(source, into: destination, at: point) }
+
+        // The frontmost window receives its own tab drops, but a moving
+        // window must look through itself to find the merge destination.
+        let inside = document != nil && source.window?.frame.contains(point) == true
+        let candidate = inside ? source : window(at: point, excluding: source)
+        let acceptsBody = document != nil && !inside
+        let target = candidate.flatMap {
+            $0.window?.attachedSheet == nil && (acceptsBody || $0.isInTabBar(point)) ? $0 : nil
+        }
+        if dropTarget !== target || ended {
+            dropTarget?.clearDrop(restoreScroll: dropTarget !== target)
+            dropTarget = ended ? nil : target
+        }
+        if !ended {
+            if let document { source.showDragLabel(document, at: point) }
+            target?.previewDrop(for: id, at: point)
+            return
+        }
+        source.hideDragLabel()
+        if let target {
+            let index = target.insertionIndex(at: point)
+            if let document {
+                moveTab(document, from: source, to: target, at: index)
+            } else {
+                merge(source, into: target, at: index)
+            }
+        } else if candidate == nil, let id, NSScreen.screens.contains(where: { $0.visibleFrame.contains(point) }) {
+            detach(id, from: source, near: point)
+        }
     }
 
-    private func merge(_ source: EditorWindow, into target: EditorWindow, at point: NSPoint) {
+    private func merge(_ source: EditorWindow, into target: EditorWindow, at index: Int) {
         guard let window = target.window, let selected = source.session.selection else { return }
-        let index = target.insertionIndex(at: window.convertPoint(fromScreen: point))
         target.session.tabs.insert(contentsOf: source.session.tabs, at: index)
         removeEmptyWindow(source)
         select(selected, in: target)

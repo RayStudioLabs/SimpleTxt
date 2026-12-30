@@ -11,6 +11,7 @@ enum SimpleTxtTests {
         case "editor": try EditorTests.main()
         case "viewport": try ViewportTests.main()
         case "session": try SessionTests.main()
+        case "tabs": try TabTests.main()
         case "baseline", "paste", "open", "single", "migration": try LargeFileTests.run(CommandLine.arguments[1])
         default: fatalError("Use ./test-mac.sh to run the test suites.")
         }
