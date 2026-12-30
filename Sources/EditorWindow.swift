@@ -594,9 +594,13 @@ final class EditorWindow: NSWindowController, NSWindowDelegate {
     func clearDrop(restoreScroll: Bool = true) {
         edgeScroll?.invalidate()
         edgeScroll = nil
-        let initialX = drop?.initialX
+        let previous = drop
         drop = nil
-        if restoreScroll, let initialX { scrollTabs(to: initialX) }
+        // A mouse-up can arrive directly over the strip after a body preview.
+        // Remove its temporary scroll before computing the final insertion slot.
+        if let previous, restoreScroll || !isInTabBar(previous.point) {
+            scrollTabs(to: previous.initialX)
+        }
         marker.removeFromSuperview()
         mergePanel?.orderOut(nil)
         mergePanel = nil

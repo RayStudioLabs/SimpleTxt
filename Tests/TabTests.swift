@@ -180,9 +180,23 @@ enum TabTests {
         precondition(a.scroll.contentView.bounds.minX == 0)
         a.checkMarker(1)
         b.escape()
+        // A fast release may reach the strip without an intervening drag event.
+        let original = a.documents
+        let beforeFirst = a.point(a.views[0], 0.3)
+        b.send(.leftMouseDown, b.point(b.views[1]))
+        b.send(.leftMouseDragged, a.point(a.window.contentView!))
+        precondition(a.scroll.contentView.bounds.minX > 0)
+        b.send(.leftMouseUp, beforeFirst)
+        a.checkOrder([other[1]] + original, selected: other[1])
+        let returnPoint = b.point(b.window.contentView!)
+        a.send(.leftMouseDown, a.point(a.views[0]))
+        a.send(.leftMouseDragged, returnPoint)
+        a.send(.leftMouseUp, returnPoint)
+        b.checkOrder(other, selected: other[1])
+        precondition(a.documents.map(\.id) == original.map(\.id))
         a.window.setFrame(frame, display: false)
         a.controller.reload()
-        print("Moving from another window's body to its strip restored the original viewport")
+        print("Moving or quickly releasing over another window's strip used its original viewport")
 
         let originalFrame = b.window.frame
         let handle = b.point(b.bar, 0.975)
